@@ -243,7 +243,7 @@ def send_four_button_approval(
     if release_url:
         caption_lines.append(f"🏷 <b>Release:</b> <a href='{tg_escape(release_url)}'>Open GitHub Release</a>")
     caption_lines.append("")
-    caption_lines.append("▶️ ডাউনলোড ছাড়াই টেলিগ্রাম প্লেয়ারে ভিডিওটি প্লে করে দেখুন এবং নিচের ৪টি বাটন থেকে একটি বেছে নিন:")
+    caption_lines.append("▶️ ডাউনলোড ছাড়াই টেলিগ্রাম প্লেয়ারে ভিডিওটি প্লে করে দেখুন। প্রয়োজনে Edit Script চাপুন, অথবা নিচের অনুমোদন বাটন ব্যবহার করুন:")
     caption = "\n".join(caption_lines)
 
     markup = {
@@ -255,6 +255,9 @@ def send_four_button_approval(
             [
                 {"text": "🔄 রিজেনারেট", "callback_data": f"LONG_REGEN_{topic_id}"},
                 {"text": "❌ বাতিল (ডিলিট)", "callback_data": f"LONG_REJECT_{topic_id}"},
+            ],
+            [
+                {"text": "✏️ Edit Script", "callback_data": f"LONG_EDIT_{topic_id}"},
             ],
         ]
     }
@@ -1860,7 +1863,17 @@ def main():
             candidates.append((idx + 2, r, False))
 
     if not candidates:
-        candidates = [(len(script_rows), script_rows[-1], False)]
+        if TOPIC_ID:
+            raise RuntimeError(
+                f"Requested TOPIC_ID '{TOPIC_ID}' was not found as an eligible row in Video Script. "
+                "No fallback topic was selected; verify the exact Topic ID and Production Status."
+            )
+        if len(script_rows) > 1:
+            # Only auto-select the newest script when no explicit Topic ID was requested.
+            last_idx = len(script_rows) - 1
+            candidates = [(last_idx + 1, script_rows[last_idx], False)]
+        else:
+            raise RuntimeError("Video Script sheet has no data rows to process.")
 
     generated_count = 0
     for _, s_row, is_regen in candidates[:MAX_VIDEOS]:
@@ -1868,9 +1881,11 @@ def main():
         title = str(s_row[smap.get("Video Title", 1)] if len(s_row) > 1 else tid).strip()
         hook_txt = str(s_row[smap.get("Hook", 2)] if len(s_row) > 2 else "").strip()
         voice_script = str(s_row[smap.get("Voiceover Script", 3)] if len(s_row) > 3 else "").strip()
-        keywords = str(s_row[smap.get("Keywords", 9)] if len(s_row) > 9 else "").strip()
-
+        scene_plan = str(s_row[smap.get("Scene Plan", 4)] if len(s_row) > 4 else "").strip()
+        hashtags = str(s_row[smap.get("Hashtags", 9)] if len(s_row) > 9 else "").strip()
+        # Scene Plan is the source for visual search context; Hashtags are only a fallback.
         clean_title_for_vo = strip_visual_stage_directions(title) or title
+        keywords = " ".join(part for part in [scene_plan, clean_title_for_vo, hashtags] if part)
         if not voice_script:
             voice_script = f"{clean_title_for_vo} বিষয়ে বিস্তারিত তথ্য ও ব্যবহারিক দিকনির্দেশনা নিচে উপস্থাপন করা হলো।"
 
@@ -1886,17 +1901,21 @@ def main():
 
             print("2. Building cinematic 16:9 footage & key-point cards...")
             stock_clips = download_relevant_stock_clips(
-                keywords, work_dir, max_clips=6, title=clean_title_for_vo, script=voice_script
+                keywords, work_dir, max_clips=12, title=clean_title_for_vo, script=voice_script
             )
             chunks_for_cards = [c["text"] for c in split_clauses_for_tts(clean_voiceover_script(voice_script))]
 
+            # More frequent, topic-specific visual cards; avoid a fixed three-card loop.
+            card_count = max(3, min(8, math.ceil(max(1, len(chunks_for_cards)) / 3)))
             card_clips = []
-            for c_idx in range(3):
-                pts = chunks_for_cards[c_idx * 2 : c_idx * 2 + 3] or [clean_voiceover_script(voice_script)[:120]]
+            for c_idx in range(card_count):
+                pts = chunks_for_cards[c_idx * 3 : c_idx * 3 + 3]
+                if not pts:
+                    break
                 head_txt = clean_title_for_vo
                 bg_seed = stock_clips[c_idx % len(stock_clips)] if stock_clips else None
                 m_clip = create_dynamic_topic_graphic_clip(
-                    head_txt, pts, work_dir, c_idx, duration=9, bg_footage_clip=bg_seed
+                    head_txt, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
                 )
                 if m_clip:
                     card_clips.append(m_clip)
@@ -1928,7 +1947,7 @@ def main():
                 work_dir=work_dir,
             )
 
-            print("5. Uploading release & sending Telegram streaming player + 4 buttons...")
+            print("5. Uploading release & sending Telegram streaming player + approval + Edit Script buttons...")
             release_info = upload_release_asset(out_mp4, thumb_jpg, tid)
             send_four_button_approval(tid, title, out_mp4, thumb_jpg, release_info, duration_sec, work_dir=work_dir)
 
