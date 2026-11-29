@@ -390,8 +390,84 @@ def col_index_map(headers: list) -> dict:
 
 
 # ---------------------------------------------------------
-# 4. VOICEOVER & NATURAL PROSODY ENGINE
+# 4. VOICEOVER, SCRIPT CLEANING & NATURAL PROSODY ENGINE
 # ---------------------------------------------------------
+META_HEADING_PREFIX_RE = re.compile(
+    r"^(?:ভিডিও\s*স্ক্রিপ্ট|স্ক্রিপ্ট|হুক|ইন্ট্রো|ইনট্রোডাকশন|ভূমিকা|মূল\s*আলোচনা|মূল\s*বিষয়|উপসংহার|শেষ\s*কথা|সিটিএ|নোট|টিপস|"
+    r"video\s*script|script|hook|intro|introduction|main\s*discussion|body|conclusion|outro|cta|note)\s*[:\-–—]+\s*",
+    flags=re.IGNORECASE,
+)
+
+META_HEADING_STANDALONE_RE = re.compile(
+    r"^(?:ভিডিও\s*স্ক্রিপ্ট|স্ক্রিপ্ট|হুক|ইন্ট্রো|ইনট্রোডাকশন|ভূমিকা|মূল\s*আলোচনা|মূল\s*বিষয়|উপসংহার|শেষ\s*কথা|সিটিএ|"
+    r"video\s*script|script|hook|intro|introduction|main\s*discussion|body|conclusion|outro|cta)\s*[:\-–—]*\s*$",
+    flags=re.IGNORECASE,
+)
+
+SALAM_FIX_PATTERNS = [
+    (
+        re.compile(
+            r"\bআসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?\b",
+            flags=re.IGNORECASE,
+        ),
+        "আসসালামু আলাইকুম",
+    ),
+    (
+        re.compile(
+            r"\bআসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
+            flags=re.IGNORECASE,
+        ),
+        "আসসালামু আলাইকুম",
+    ),
+    (
+        re.compile(
+            r"\bআসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
+            flags=re.IGNORECASE,
+        ),
+        "আসসালামু আলাইকুম",
+    ),
+    (
+        re.compile(
+            r"\bআসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু\b",
+            flags=re.IGNORECASE,
+        ),
+        "আসসালামু আলাইকুম",
+    ),
+]
+
+
+def normalize_salam_and_headings(text: str) -> str:
+    """মেটা-হেডিং অপসারণ করে এবং সালামের ভুল বানান স্বয়ংক্রিয়ভাবে ঠিক করে।"""
+    t = str(text or "")
+    for pat, repl in SALAM_FIX_PATTERNS:
+        t = pat.sub(repl, t)
+
+    cleaned_lines = []
+    for raw_line in t.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # বুলেট বা নম্বর থাকলে শুরুতে সাময়িক পরিষ্কার করে মেটা-হেডিং যাচাই
+        stripped_prefix = re.sub(r"^(?:[\*\-•▸►]+|\d+[\.\)\:])\s*", "", line).strip()
+        if META_HEADING_STANDALONE_RE.match(stripped_prefix):
+            continue
+        stripped_prefix = META_HEADING_PREFIX_RE.sub("", stripped_prefix).strip()
+        # লাইনের মাঝখানেও কোনো মেটা-হেডিং থাকলে সরানো
+        stripped_prefix = re.sub(
+            r"(?:(?<=^)|(?<=[।!?\.:\s]))(?:ভিডিও\s*স্ক্রিপ্ট|হুক|ইন্ট্রো|ভূমিকা|মূল\s*আলোচনা|উপসংহার|video\s*script|hook|intro|introduction|main\s*discussion|conclusion|outro)\s*[:\-–—]\s*",
+            "",
+            stripped_prefix,
+            flags=re.IGNORECASE,
+        ).strip()
+        if stripped_prefix:
+            cleaned_lines.append(stripped_prefix)
+
+    joined = " ".join(cleaned_lines)
+    for pat, repl in SALAM_FIX_PATTERNS:
+        joined = pat.sub(repl, joined)
+    return re.sub(r"\s+", " ", joined).strip()
+
+
 def _spell_domain_for_tts(domain_str: str) -> str:
     parts = [p.strip() for p in domain_str.strip().split(".") if p.strip()]
     if not parts:
@@ -417,7 +493,7 @@ def _spell_domain_for_tts(domain_str: str) -> str:
 
 
 def strip_visual_stage_directions(text: str) -> str:
-    """দৃশ্য নির্দেশনা বা ক্যামেরা/সিন নোট স্ক্রিন ও ভয়েস থেকে পরিষ্কারভাবে বাদ দেয়।"""
+    """দৃশ্য নির্দেশনা, মেটা-হেডিং ও অপ্রয়োজনীয় নোট স্ক্রিন ও ভয়েস থেকে পরিষ্কারভাবে বাদ দেয়।"""
     t = str(text or "").strip()
     t = re.sub(r"\[[^\]]*\]|\([^\)]*\)|\{[^\}]*\}", " ", t)
     cleaned_lines = []
@@ -440,7 +516,9 @@ def strip_visual_stage_directions(text: str) -> str:
                 continue
             s = after
         cleaned_lines.append(s)
-    return " ".join(cleaned_lines).strip()
+
+    normalized = normalize_salam_and_headings("\n".join(cleaned_lines))
+    return normalized.strip()
 
 
 def clean_voiceover_script(text: str) -> str:
@@ -468,6 +546,7 @@ def clean_voiceover_script(text: str) -> str:
     )
     t = re.sub(r"[🌀-🫿☀-➿︀-️‍*_~`#|\^=+<>/]", " ", t)
     t = re.sub(r"\s*[—–-]\s*", ", ", t)
+    t = normalize_salam_and_headings(t)
     t = re.sub(r"\s+", " ", t).strip()
     return t or f"{BRAND_NAME} এর বিশেষ আলোচনায় আপনাকে স্বাগতম।"
 
@@ -510,23 +589,42 @@ def split_clauses_for_tts(script: str) -> List[Dict]:
     return clauses
 
 
+def _has_important_number_or_date(text: str) -> bool:
+    if re.search(r"(?:\d+|[\u09e6-\u09ef]+)", text):
+        return True
+    date_or_time_words = [
+        "তারিখ", "সাল", "মাস", "দিন", "বছর", "সময়সীমা", "শেষ তারিখ", "আগামী",
+        "জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই",
+        "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর",
+        "টাকা", "শতাংশ", "ধাপ", "কার্যদিবস", "ঘণ্টা", "মিনিট",
+    ]
+    return any(w in text for w in date_or_time_words)
+
+
 def get_natural_human_prosody(clause_info: Dict) -> Tuple[str, str, float]:
     txt = clause_info["text"]
     s_idx = clause_info["sent_idx"]
     total_s = clause_info["total_sents"]
     is_end = clause_info["is_sentence_end"]
+    has_num_date = _has_important_number_or_date(txt)
 
-    pause = 0.28 if is_end else 0.10
+    pause = 0.30 if is_end else 0.12
+    if has_num_date:
+        pause += 0.14 if is_end else 0.08
+
     if s_idx == 0 and not is_end:
-        return "+1%", "+0Hz", 0.12
+        return "+0%", "+0Hz", max(0.14, pause)
     if "?" in txt or any(w in txt for w in ["কীভাবে", "কেন", "কী", "কত", "কখন"]):
-        return "+0%", "+1Hz", pause + 0.02
+        return "+0%", "+1Hz", pause + 0.04
     if s_idx >= max(1, total_s - 1) and is_end:
-        return "-1%", "-1Hz", 0.34
+        return "-1%", "-1Hz", max(0.38, pause + 0.04)
+
+    if has_num_date:
+        return "-1%", "+0Hz", min(0.55, pause)
 
     if is_end:
         return "+0%", "+0Hz", pause
-    return "+1%", "+0Hz", 0.10
+    return "+0%", "+0Hz", 0.11
 
 
 async def _synthesize_phrase(text: str, out_path: str, rate: str, pitch: str, voice: str = VOICE_NAME):
@@ -750,6 +848,12 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
 # ---------------------------------------------------------
 # 5. TYPOGRAPHY, WATERMARK, HOOK, THUMBNAIL & OUTRO (1920x1080)
 # ---------------------------------------------------------
+MIXED_TOKEN_PATTERN = re.compile(
+    r"[A-Za-z0-9]+(?:[-–—./:][A-Za-z0-9]+)*|[@|•]+|[^A-Za-z0-9@|•]+"
+)
+LATIN_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9]+(?:[-–—./:][A-Za-z0-9]+)*$")
+
+
 def render_mixed_text_line(
     draw: ImageDraw.ImageDraw,
     x: int,
@@ -761,10 +865,10 @@ def render_mixed_text_line(
     stroke_width: int = 0,
     stroke_fill=(0, 0, 0, 255),
 ):
-    tokens = re.findall(r"[A-Za-z0-9\./:\-_@|•]+|[^A-Za-z0-9\./:\-_@|•]+", text)
+    tokens = MIXED_TOKEN_PATTERN.findall(text)
     cursor_x = x
     for tok in tokens:
-        is_latin = bool(re.match(r"^[A-Za-z0-9\./:\-_@|•]+$", tok))
+        is_latin = bool(LATIN_TOKEN_PATTERN.match(tok))
         fnt = en_font if is_latin else bn_font
         draw.text((cursor_x, y), tok, font=fnt, fill=fill, stroke_width=stroke_width, stroke_fill=stroke_fill)
         bbox = draw.textbbox((0, 0), tok, font=fnt)
@@ -777,10 +881,10 @@ def measure_mixed_text_width(
     bn_font: ImageFont.FreeTypeFont,
     en_font: ImageFont.FreeTypeFont,
 ) -> int:
-    tokens = re.findall(r"[A-Za-z0-9\./:\-_@|•]+|[^A-Za-z0-9\./:\-_@|•]+", text)
+    tokens = MIXED_TOKEN_PATTERN.findall(text)
     total_w = 0
     for tok in tokens:
-        is_latin = bool(re.match(r"^[A-Za-z0-9\./:\-_@|•]+$", tok))
+        is_latin = bool(LATIN_TOKEN_PATTERN.match(tok))
         fnt = en_font if is_latin else bn_font
         bbox = draw.textbbox((0, 0), tok, font=fnt)
         total_w += bbox[2] - bbox[0]
@@ -912,7 +1016,7 @@ def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
         font_size = 32
 
     bn_font = find_font(BENGALI_FONT_PATHS, font_size)
-    en_font = find_font(LATIN_FONT_PATHS, font_size - 2)
+    en_font = find_font(LATIN_FONT_PATHS, font_size - 1)
     lines = wrap_text_by_pixel(draw, clean_sub, bn_font, en_font, 1580)[:2]
 
     line_h = font_size + 14
@@ -1006,20 +1110,7 @@ def create_hook_banner_clip(
     del bg, scrim, base, draw
     gc.collect()
 
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-threads", "2", "-loop", "1", "-i", hook_png,
-            "-vf", (
-                f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p"
-            ),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-            "-r", str(FPS), "-t", f"{duration:.2f}", out_mp4,
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    _encode_lightweight_motion_clip_16x9(hook_png, out_mp4, duration=max(1, int(round(duration))))
     if os.path.exists(hook_png):
         os.remove(hook_png)
     gc.collect()
@@ -1195,9 +1286,39 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
 
 
 # ---------------------------------------------------------
-# 6. CINEMATIC FOOTAGE & KEY-POINT CARDS (1920x1080)
+# 6. CINEMATIC FOOTAGE & SUBSTANTIVE KEY-POINT CARDS (1920x1080)
 # ---------------------------------------------------------
 def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: int = 9):
+    """স্থির ছবির বদলে zoompan ফিল্টার ব্যবহার করে স্মুথ Ken Burns জুম-ইন ভিডিও তৈরি করে।"""
+    safe_dur = max(1, int(duration))
+    total_frames = max(1, safe_dur * FPS)
+    # Oversample slightly then crop to exact 1920x1080 with gentle continuous zoom-in (1.00 -> 1.09)
+    zoom_expr = f"min(1.09\\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
+    x_expr = "iw/2-(iw/zoom/2)"
+    y_expr = "ih/2-(ih/zoom/2)"
+
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-threads", "2", "-loop", "1", "-i", image_path,
+                "-vf", (
+                    f"scale=2112:1188:force_original_aspect_ratio=increase,"
+                    f"crop=2112:1188,"
+                    f"zoompan=z='{zoom_expr}':x='{x_expr}':y='{y_expr}':d={total_frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={FPS},"
+                    f"format=yuv420p"
+                ),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                "-r", str(FPS), "-t", f"{safe_dur:.2f}", out_mp4,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
+            return
+    except Exception as exc:
+        print(f"Warning: zoompan fallback to smooth scale-crop: {exc}")
+
     subprocess.run(
         [
             "ffmpeg", "-y", "-threads", "2", "-loop", "1", "-i", image_path,
@@ -1206,12 +1327,48 @@ def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration
                 f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p"
             ),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-            "-r", str(FPS), "-t", str(duration), out_mp4,
+            "-r", str(FPS), "-t", f"{safe_dur:.2f}", out_mp4,
         ],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def _is_intro_or_salam_only(text: str) -> bool:
+    s = strip_visual_stage_directions(text).strip()
+    if not s:
+        return True
+    intro_patterns = [
+        r"^(?:আসসালামু\s*আলাইকুম|সালাম|স্বাগতম|নমস্কার|আজকের\s*ভিডিওতে|আজকে\s*আমরা|ভিডিওটি\s*শুরু\s*করছি|আশা\s*করি\s*ভালো\s*আছেন)",
+    ]
+    if any(re.match(p, s, flags=re.IGNORECASE) for p in intro_patterns) and len(s.split()) <= 14:
+        return True
+    if len(s) < 14:
+        return True
+    return False
+
+
+def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
+    """সালাম বা ইন্ট্রো বাদ দিয়ে মূল তথ্যের পয়েন্টগুলো (সময়সীমা, কাগজপত্র, ধাপ, শর্ত) ডুপ্লিকেট ছাড়া বের করে।"""
+    cleaned = clean_voiceover_script(script)
+    clauses = [c["text"].strip() for c in split_clauses_for_tts(cleaned) if c.get("text", "").strip()]
+
+    points: List[str] = []
+    seen_norm = set()
+
+    for cl in clauses:
+        if _is_intro_or_salam_only(cl):
+            continue
+        norm_key = re.sub(r"[^\w\u0980-\u09ff]+", "", cl.lower())
+        if not norm_key or norm_key in seen_norm:
+            continue
+        seen_norm.add(norm_key)
+        points.append(cl)
+        if len(points) >= max_points:
+            break
+
+    return points
 
 
 def create_dynamic_topic_graphic_clip(
@@ -1222,7 +1379,7 @@ def create_dynamic_topic_graphic_clip(
     duration: int = 9,
     bg_footage_clip: Optional[str] = None,
 ) -> Optional[str]:
-    """ফুটেজ ব্যাকগ্রাউন্ড ও সিনেমেটিক হাইলাইট কার্ড তৈরি করে।"""
+    """মূল তথ্যের পয়েন্ট দিয়ে প্রফেশনাল ইনফোগ্রাফিক কার্ড তৈরি করে।"""
     try:
         card_png = os.path.join(work_dir, f"motion_card_16x9_{clip_idx}.png")
         clip_mp4 = os.path.join(work_dir, f"motion_card_16x9_{clip_idx}.mp4")
@@ -1258,11 +1415,20 @@ def create_dynamic_topic_graphic_clip(
 
         bn_pt = find_font(BENGALI_FONT_PATHS, 35)
         en_pt = find_font(LATIN_FONT_PATHS, 33)
-        valid_pts = [
-            re.sub(r"https?://\S+", "", strip_visual_stage_directions(p)).strip()
-            for p in bullet_points
-            if len(strip_visual_stage_directions(p).strip()) > 6
-        ][:3]
+        valid_pts = []
+        seen_pt = set()
+        for p in bullet_points:
+            sp = re.sub(r"https?://\S+", "", strip_visual_stage_directions(p)).strip()
+            if _is_intro_or_salam_only(sp):
+                continue
+            pkey = re.sub(r"[^\w\u0980-\u09ff]+", "", sp.lower())
+            if not pkey or pkey in seen_pt:
+                continue
+            seen_pt.add(pkey)
+            valid_pts.append(sp)
+            if len(valid_pts) >= 3:
+                break
+
         for pt in valid_pts:
             if cur_y > card_y1 - 80:
                 break
@@ -1284,6 +1450,45 @@ def create_dynamic_topic_graphic_clip(
     except Exception as exc:
         print(f"Warning: dynamic topic graphic clip error: {exc}")
         return None
+
+
+def _build_fallback_infographic_clips(
+    title: str,
+    script: str,
+    work_dir: str,
+    seed_clip: Optional[str],
+    min_count: int = 3,
+) -> List[str]:
+    """স্টক ফুটেজ না থাকলে মূল তথ্যের ভিত্তিতে একাধিক ইনফোগ্রাফিক কার্ড তৈরি করে।"""
+    substantive_pts = _extract_substantive_points(script, max_points=15)
+    if not substantive_pts:
+        substantive_pts = [
+            f"{title} সম্পর্কিত মূল নির্দেশনা ও নিয়মাবলি",
+            "প্রয়োজনীয় কাগজপত্র, তথ্য ও যোগ্যতা যাচাই করুন",
+            "নির্ধারিত ধাপ ও সময়সীমা অনুযায়ী আবেদন সম্পন্ন করুন",
+        ]
+
+    clips: List[str] = []
+    total_groups = max(min_count, math.ceil(len(substantive_pts) / 2))
+    total_groups = min(total_groups, 6)
+
+    for g_idx in range(total_groups):
+        start_i = (g_idx * 2) % len(substantive_pts)
+        group_pts = substantive_pts[start_i : start_i + 2]
+        if len(group_pts) < 2 and len(substantive_pts) >= 2:
+            extra = [x for x in substantive_pts if x not in group_pts]
+            group_pts.extend(extra[: 2 - len(group_pts)])
+        card_clip = create_dynamic_topic_graphic_clip(
+            headline=title,
+            bullet_points=group_pts,
+            work_dir=work_dir,
+            clip_idx=100 + g_idx,
+            duration=8,
+            bg_footage_clip=seed_clip,
+        )
+        if card_clip:
+            clips.append(card_clip)
+    return clips
 
 
 def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]:
@@ -1317,7 +1522,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         return []
     api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not api_key:
-        print("ℹ️ PIXABAY_API_KEY set নেই; সিনেমেটিক কার্ড ও ব্যাকগ্রাউন্ড ফুটেজ ব্যবহার করা হবে।")
+        print("ℹ️ PIXABAY_API_KEY set নেই; সিনেমেটিক ব্যাকগ্রাউন্ড ও মূল তথ্যের ইনফোগ্রাফিক কার্ড লুপ হবে।")
         return []
 
     kw_list = _derive_search_keywords(keywords, title, script)
@@ -1386,7 +1591,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 
 
 # ---------------------------------------------------------
-# 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY
+# 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY (ZERO BLACK SCREEN)
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
     abs_p = os.path.abspath(path_str).replace("\\", "/")
@@ -1488,88 +1693,129 @@ def _build_base_visual_layer(
     visual_clips: List[str],
     base_mp4: str,
     work_dir: str,
+    fallback_title: str = BRAND_NAME,
+    fallback_script: str = "",
 ):
+    """
+    voice_dur-এর শুরু থেকে শেষ পর্যন্ত এক সেকেন্ডের জন্যও যেন কালো স্ক্রিন না আসে:
+    - সর্বদা সিনেমেটিক ব্যাকড্রপ থাকে
+    - স্টক ভিডিও না থাকলে বা স্লটের ফাঁকে ইনফোগ্রাফিক কার্ডগুলো লুপ হয়ে চলতে থাকে
+    """
+    safe_dur = max(1.0, float(voice_dur))
     base_bg_png = os.path.join(work_dir, "base_backdrop_16x9.png")
     _build_cinematic_backdrop_16x9(seed_clip, work_dir).convert("RGB").save(base_bg_png, "PNG")
 
+    # ব্যাকড্রপ মোশন ক্লিপ (যাতে ব্যাকগ্রাউন্ড সবসময় জীবন্ত থাকে)
+    backdrop_motion_mp4 = os.path.join(work_dir, "base_backdrop_motion_16x9.mp4")
+    _encode_lightweight_motion_clip_16x9(base_bg_png, backdrop_motion_mp4, duration=8)
+
     valid_clips = [cp for cp in visual_clips if cp and os.path.exists(cp) and os.path.getsize(cp) > 1024]
+    if not valid_clips:
+        valid_clips = _build_fallback_infographic_clips(
+            title=fallback_title,
+            script=fallback_script,
+            work_dir=work_dir,
+            seed_clip=seed_clip,
+            min_count=3,
+        )
+    if not valid_clips and os.path.exists(backdrop_motion_mp4):
+        valid_clips = [backdrop_motion_mp4]
+
     has_hook = os.path.exists(hook_mp4) and os.path.getsize(hook_mp4) > 1024
 
-    base_inputs = ["-loop", "1", "-t", f"{voice_dur:.2f}", "-i", base_bg_png]
+    # Input 0: continuous looped cinematic backdrop motion
+    base_inputs = ["-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", backdrop_motion_mp4]
     next_i = 1
 
     hook_idx = None
     if has_hook:
-        base_inputs.extend(["-i", hook_mp4])
+        base_inputs.extend(["-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", hook_mp4])
         hook_idx = next_i
         next_i += 1
 
     clip_indices = []
     for cp in valid_clips:
-        base_inputs.extend(["-stream_loop", "-1", "-t", f"{voice_dur:.2f}", "-i", cp])
+        base_inputs.extend(["-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", cp])
         clip_indices.append(next_i)
         next_i += 1
 
-    base_filters = [f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[bg0]"]
+    base_filters = [
+        f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+        f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[bg0]"
+    ]
     last_v = "bg0"
 
     if clip_indices:
-        slot_len = 8.0
-        fade_d = 0.45
-        t_cur = min(HOOK_DURATION, voice_dur) if hook_idx is not None else 0.0
+        slot_len = 7.5
+        fade_d = 0.40
+        t_cur = min(HOOK_DURATION, safe_dur) if hook_idx is not None else 0.0
         slot_idx = 0
-        while t_cur < voice_dur - 0.25:
-            t_end = min(voice_dur, t_cur + slot_len)
+        while t_cur < safe_dur - 0.05:
+            t_end = min(safe_dur, t_cur + slot_len)
             c_in = clip_indices[slot_idx % len(clip_indices)]
             out_lbl = f"v_slot_{slot_idx}"
-            if t_end - t_cur > fade_d * 2.5 and slot_idx > 0:
+            seg_d = max(0.2, t_end - t_cur)
+            if seg_d > fade_d * 2.5 and slot_idx > 0:
                 base_filters.append(
-                    f"[{c_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,"
-                    f"fade=t=in:st=0:d={fade_d:.2f},fade=t=out:st={max(0.2, t_end - t_cur - fade_d):.2f}:d={fade_d:.2f}[fc_{slot_idx}]"
+                    f"[{c_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,"
+                    f"fade=t=in:st=0:d={fade_d:.2f},fade=t=out:st={max(0.1, seg_d - fade_d):.2f}:d={fade_d:.2f}[fc_{slot_idx}]"
                 )
                 src_lbl = f"[fc_{slot_idx}]"
             else:
                 base_filters.append(
-                    f"[{c_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[fc_{slot_idx}]"
+                    f"[{c_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[fc_{slot_idx}]"
                 )
                 src_lbl = f"[fc_{slot_idx}]"
             base_filters.append(
-                f"[{last_v}]{src_lbl}overlay=0:0:enable='between(t,{t_cur:.2f},{t_end:.2f})'[{out_lbl}]"
+                f"[{last_v}]{src_lbl}overlay=0:0:enable='between(t,{t_cur:.3f},{t_end:.3f})'[{out_lbl}]"
             )
             last_v = out_lbl
             t_cur = t_end
             slot_idx += 1
 
     if hook_idx is not None:
-        hook_end = min(HOOK_DURATION, voice_dur)
+        hook_end = min(HOOK_DURATION, safe_dur)
         base_filters.append(
-            f"[{hook_idx}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[vh_src];"
-            f"[{last_v}][vh_src]overlay=0:0:enable='between(t,0,{hook_end:.2f})'[v_hook]"
+            f"[{hook_idx}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+            f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[vh_src];"
+            f"[{last_v}][vh_src]overlay=0:0:enable='between(t,0,{hook_end:.3f})'[v_hook]"
         )
         last_v = "v_hook"
+
+    # শেষ ফ্রেম যেন কখনও কালো না হয় সেজন্য সামান্য tpad ও trim সুরক্ষা
+    base_filters.append(
+        f"[{last_v}]tpad=stop_mode=clone:stop_duration=1.0,trim=duration={safe_dur:.2f},setpts=PTS-STARTPTS,format=yuv420p[v_base_out]"
+    )
 
     try:
         subprocess.run(
             [
                 "ffmpeg", "-y", "-threads", "2", *base_inputs,
                 "-filter_complex", ";".join(base_filters),
-                "-map", f"[{last_v}]",
+                "-map", "[v_base_out]",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                "-r", str(FPS), "-t", f"{voice_dur:.2f}", base_mp4,
+                "-r", str(FPS), "-t", f"{safe_dur:.2f}", base_mp4,
             ],
             check=True,
         )
-        return
+        if os.path.exists(base_mp4) and os.path.getsize(base_mp4) > 1024:
+            return
     except subprocess.CalledProcessError as exc:
-        print(f"Warning: multi-clip base layer fallback ({exc.returncode}), rendering safe visual base...")
+        print(f"Warning: multi-clip base layer fallback ({exc.returncode}), rendering continuous motion backdrop...")
 
     subprocess.run(
         [
             "ffmpeg", "-y", "-threads", "2",
-            "-loop", "1", "-t", f"{voice_dur:.2f}", "-i", base_bg_png,
-            "-vf", f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p",
+            "-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", backdrop_motion_mp4,
+            "-vf", (
+                f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},tpad=stop_mode=clone:stop_duration=1.0,"
+                f"trim=duration={safe_dur:.2f},setpts=PTS-STARTPTS,format=yuv420p"
+            ),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-            "-r", str(FPS), "-t", f"{voice_dur:.2f}", base_mp4,
+            "-r", str(FPS), "-t", f"{safe_dur:.2f}", base_mp4,
         ],
         check=True,
     )
@@ -1583,6 +1829,7 @@ def build_final_long_video(
     thumbnail_jpg: str,
     output_mp4: str,
     work_dir: str,
+    script_text: str = "",
 ) -> float:
     probe = subprocess.run(
         [
@@ -1597,7 +1844,8 @@ def build_final_long_video(
     total_duration = voice_dur + OUTRO_DURATION
 
     seed_clip = visual_clips[0] if visual_clips else None
-    hook_line = kinetic_segments[0]["text"] if kinetic_segments else title
+    substantive_pts = _extract_substantive_points(script_text, max_points=5)
+    hook_line = substantive_pts[0] if substantive_pts else (kinetic_segments[0]["text"] if kinetic_segments else title)
     hook_mp4 = os.path.join(work_dir, "hook_banner_16x9.mp4")
     create_hook_banner_clip(title, hook_line, seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
 
@@ -1608,7 +1856,16 @@ def build_final_long_video(
     sub_mov = build_subtitle_overlay_track(kinetic_segments, voice_dur, work_dir)
 
     base_mp4 = os.path.join(work_dir, "base_layer_16x9.mp4")
-    _build_base_visual_layer(voice_dur, seed_clip, hook_mp4, visual_clips, base_mp4, work_dir)
+    _build_base_visual_layer(
+        voice_dur=voice_dur,
+        seed_clip=seed_clip,
+        hook_mp4=hook_mp4,
+        visual_clips=visual_clips,
+        base_mp4=base_mp4,
+        work_dir=work_dir,
+        fallback_title=title,
+        fallback_script=script_text,
+    )
     gc.collect()
 
     final_inputs = [
@@ -1869,7 +2126,6 @@ def main():
                 "No fallback topic was selected; verify the exact Topic ID and Production Status."
             )
         if len(script_rows) > 1:
-            # Only auto-select the newest script when no explicit Topic ID was requested.
             last_idx = len(script_rows) - 1
             candidates = [(last_idx + 1, script_rows[last_idx], False)]
         else:
@@ -1883,39 +2139,39 @@ def main():
         voice_script = str(s_row[smap.get("Voiceover Script", 3)] if len(s_row) > 3 else "").strip()
         scene_plan = str(s_row[smap.get("Scene Plan", 4)] if len(s_row) > 4 else "").strip()
         hashtags = str(s_row[smap.get("Hashtags", 9)] if len(s_row) > 9 else "").strip()
-        # Scene Plan is the source for visual search context; Hashtags are only a fallback.
+
         clean_title_for_vo = strip_visual_stage_directions(title) or title
         keywords = " ".join(part for part in [scene_plan, clean_title_for_vo, hashtags] if part)
         if not voice_script:
             voice_script = f"{clean_title_for_vo} বিষয়ে বিস্তারিত তথ্য ও ব্যবহারিক দিকনির্দেশনা নিচে উপস্থাপন করা হলো।"
+
+        cleaned_vo_script = clean_voiceover_script(voice_script)
 
         with tempfile.TemporaryDirectory(dir=WORK_DIR_ROOT) as work_dir:
             thumb_jpg = os.path.join(work_dir, f"thumb_{tid}_16x9.jpg")
             out_mp4 = os.path.join(OUTPUT_DIR, f"{tid}_16x9.mp4")
 
             print(f"1. Generating natural voiceover & prosody for {tid}...")
-            voice_wav, kinetic_segments = generate_natural_voiceover(voice_script, work_dir)
+            voice_wav, kinetic_segments = generate_natural_voiceover(cleaned_vo_script, work_dir)
             clean_hook_vo = strip_visual_stage_directions(hook_txt)
             if clean_hook_vo:
                 kinetic_segments.insert(0, {"text": clean_hook_vo, "start": 0.0, "end": min(HOOK_DURATION, 4.5), "is_hook": True})
 
-            print("2. Building cinematic 16:9 footage & key-point cards...")
+            print("2. Building cinematic 16:9 footage & substantive key-point cards...")
             stock_clips = download_relevant_stock_clips(
-                keywords, work_dir, max_clips=12, title=clean_title_for_vo, script=voice_script
+                keywords, work_dir, max_clips=12, title=clean_title_for_vo, script=cleaned_vo_script
             )
-            chunks_for_cards = [c["text"] for c in split_clauses_for_tts(clean_voiceover_script(voice_script))]
+            substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
-            # More frequent, topic-specific visual cards; avoid a fixed three-card loop.
-            card_count = max(3, min(8, math.ceil(max(1, len(chunks_for_cards)) / 3)))
+            card_count = max(2, min(8, math.ceil(max(1, len(substantive_pts)) / 3)))
             card_clips = []
             for c_idx in range(card_count):
-                pts = chunks_for_cards[c_idx * 3 : c_idx * 3 + 3]
+                pts = substantive_pts[c_idx * 3 : c_idx * 3 + 3]
                 if not pts:
                     break
-                head_txt = clean_title_for_vo
                 bg_seed = stock_clips[c_idx % len(stock_clips)] if stock_clips else None
                 m_clip = create_dynamic_topic_graphic_clip(
-                    head_txt, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
+                    clean_title_for_vo, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
                 )
                 if m_clip:
                     card_clips.append(m_clip)
@@ -1945,6 +2201,7 @@ def main():
                 thumbnail_jpg=thumb_jpg,
                 output_mp4=out_mp4,
                 work_dir=work_dir,
+                script_text=cleaned_vo_script,
             )
 
             print("5. Uploading release & sending Telegram streaming player + approval + Edit Script buttons...")
