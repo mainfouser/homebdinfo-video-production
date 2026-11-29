@@ -80,7 +80,7 @@ jobs:
           MSG="🚨 <b>GitHub Actions Video Generation Failed!</b>%0A• <b>Workflow:</b> Generate Long Video (16:9)%0A• <b>Run ID:</b> #${{ github.run_number }}%0A• <b>Link:</b> <a href='${RUN_URL}'>View Failed Job Log</a>"
 
           if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            curl -s -X POST "https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage" \
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
               --data-urlencode "text=${MSG}" \
               -d "parse_mode=HTML" > /dev/null
