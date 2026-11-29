@@ -447,12 +447,10 @@ def normalize_salam_and_headings(text: str) -> str:
         line = raw_line.strip()
         if not line:
             continue
-        # বুলেট বা নম্বর থাকলে শুরুতে সাময়িক পরিষ্কার করে মেটা-হেডিং যাচাই
         stripped_prefix = re.sub(r"^(?:[\*\-•▸►]+|\d+[\.\)\:])\s*", "", line).strip()
         if META_HEADING_STANDALONE_RE.match(stripped_prefix):
             continue
         stripped_prefix = META_HEADING_PREFIX_RE.sub("", stripped_prefix).strip()
-        # লাইনের মাঝখানেও কোনো মেটা-হেডিং থাকলে সরানো
         stripped_prefix = re.sub(
             r"(?:(?<=^)|(?<=[।!?\.:\s]))(?:ভিডিও\s*স্ক্রিপ্ট|হুক|ইন্ট্রো|ভূমিকা|মূল\s*আলোচনা|উপসংহার|video\s*script|hook|intro|introduction|main\s*discussion|conclusion|outro)\s*[:\-–—]\s*",
             "",
@@ -539,7 +537,7 @@ def clean_voiceover_script(text: str) -> str:
         t,
     )
     t = re.sub(
-        r" (?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info) ",
+        r"\b(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)\b",
         lambda m: _spell_domain_for_tts(m.group(0)),
         t,
         flags=re.IGNORECASE,
@@ -1292,7 +1290,6 @@ def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration
     """স্থির ছবির বদলে zoompan ফিল্টার ব্যবহার করে স্মুথ Ken Burns জুম-ইন ভিডিও তৈরি করে।"""
     safe_dur = max(1, int(duration))
     total_frames = max(1, safe_dur * FPS)
-    # Oversample slightly then crop to exact 1920x1080 with gentle continuous zoom-in (1.00 -> 1.09)
     zoom_expr = f"min(1.09\\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
     x_expr = "iw/2-(iw/zoom/2)"
     y_expr = "ih/2-(ih/zoom/2)"
@@ -1595,7 +1592,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
     abs_p = os.path.abspath(path_str).replace("\\", "/")
-    return abs_p.replace("'", "'\''")
+    return abs_p.replace("'", "'\\''")
 
 
 def _create_blank_subtitle_mov(out_mov: str, duration: float):
@@ -1696,16 +1693,10 @@ def _build_base_visual_layer(
     fallback_title: str = BRAND_NAME,
     fallback_script: str = "",
 ):
-    """
-    voice_dur-এর শুরু থেকে শেষ পর্যন্ত এক সেকেন্ডের জন্যও যেন কালো স্ক্রিন না আসে:
-    - সর্বদা সিনেমেটিক ব্যাকড্রপ থাকে
-    - স্টক ভিডিও না থাকলে বা স্লটের ফাঁকে ইনফোগ্রাফিক কার্ডগুলো লুপ হয়ে চলতে থাকে
-    """
     safe_dur = max(1.0, float(voice_dur))
     base_bg_png = os.path.join(work_dir, "base_backdrop_16x9.png")
     _build_cinematic_backdrop_16x9(seed_clip, work_dir).convert("RGB").save(base_bg_png, "PNG")
 
-    # ব্যাকড্রপ মোশন ক্লিপ (যাতে ব্যাকগ্রাউন্ড সবসময় জীবন্ত থাকে)
     backdrop_motion_mp4 = os.path.join(work_dir, "base_backdrop_motion_16x9.mp4")
     _encode_lightweight_motion_clip_16x9(base_bg_png, backdrop_motion_mp4, duration=8)
 
@@ -1716,106 +1707,45 @@ def _build_base_visual_layer(
             script=fallback_script,
             work_dir=work_dir,
             seed_clip=seed_clip,
-            min_count=3,
+            min_count=4,
         )
     if not valid_clips and os.path.exists(backdrop_motion_mp4):
         valid_clips = [backdrop_motion_mp4]
 
-    has_hook = os.path.exists(hook_mp4) and os.path.getsize(hook_mp4) > 1024
+    timeline_clips = []
+    elapsed = 0.0
 
-    # Input 0: continuous looped cinematic backdrop motion
-    base_inputs = ["-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", backdrop_motion_mp4]
-    next_i = 1
+    if os.path.exists(hook_mp4) and os.path.getsize(hook_mp4) > 1024:
+        timeline_clips.append(hook_mp4)
+        elapsed += min(HOOK_DURATION, safe_dur)
 
-    hook_idx = None
-    if has_hook:
-        base_inputs.extend(["-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", hook_mp4])
-        hook_idx = next_i
-        next_i += 1
-
-    clip_indices = []
-    for cp in valid_clips:
-        base_inputs.extend(["-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", cp])
-        clip_indices.append(next_i)
-        next_i += 1
-
-    base_filters = [
-        f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-        f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[bg0]"
-    ]
-    last_v = "bg0"
-
-    if clip_indices:
-        slot_len = 7.5
-        fade_d = 0.40
-        t_cur = min(HOOK_DURATION, safe_dur) if hook_idx is not None else 0.0
-        slot_idx = 0
-        while t_cur < safe_dur - 0.05:
-            t_end = min(safe_dur, t_cur + slot_len)
-            c_in = clip_indices[slot_idx % len(clip_indices)]
-            out_lbl = f"v_slot_{slot_idx}"
-            seg_d = max(0.2, t_end - t_cur)
-            if seg_d > fade_d * 2.5 and slot_idx > 0:
-                base_filters.append(
-                    f"[{c_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,"
-                    f"fade=t=in:st=0:d={fade_d:.2f},fade=t=out:st={max(0.1, seg_d - fade_d):.2f}:d={fade_d:.2f}[fc_{slot_idx}]"
-                )
-                src_lbl = f"[fc_{slot_idx}]"
-            else:
-                base_filters.append(
-                    f"[{c_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[fc_{slot_idx}]"
-                )
-                src_lbl = f"[fc_{slot_idx}]"
-            base_filters.append(
-                f"[{last_v}]{src_lbl}overlay=0:0:enable='between(t,{t_cur:.3f},{t_end:.3f})'[{out_lbl}]"
-            )
-            last_v = out_lbl
-            t_cur = t_end
-            slot_idx += 1
-
-    if hook_idx is not None:
-        hook_end = min(HOOK_DURATION, safe_dur)
-        base_filters.append(
-            f"[{hook_idx}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-            f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[vh_src];"
-            f"[{last_v}][vh_src]overlay=0:0:enable='between(t,0,{hook_end:.3f})'[v_hook]"
+    idx = 0
+    while elapsed < safe_dur + 2.0:
+        clip = valid_clips[idx % len(valid_clips)]
+        timeline_clips.append(clip)
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip],
+            capture_output=True, text=True
         )
-        last_v = "v_hook"
+        try:
+            cdur = max(2.0, float(probe.stdout.strip()))
+        except Exception:
+            cdur = 7.0
+        elapsed += cdur
+        idx += 1
 
-    # শেষ ফ্রেম যেন কখনও কালো না হয় সেজন্য সামান্য tpad ও trim সুরক্ষা
-    base_filters.append(
-        f"[{last_v}]tpad=stop_mode=clone:stop_duration=1.0,trim=duration={safe_dur:.2f},setpts=PTS-STARTPTS,format=yuv420p[v_base_out]"
-    )
-
-    try:
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-threads", "2", *base_inputs,
-                "-filter_complex", ";".join(base_filters),
-                "-map", "[v_base_out]",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                "-r", str(FPS), "-t", f"{safe_dur:.2f}", base_mp4,
-            ],
-            check=True,
-        )
-        if os.path.exists(base_mp4) and os.path.getsize(base_mp4) > 1024:
-            return
-    except subprocess.CalledProcessError as exc:
-        print(f"Warning: multi-clip base layer fallback ({exc.returncode}), rendering continuous motion backdrop...")
+    concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
+    with open(concat_list_path, "w", encoding="utf-8") as cf:
+        for cpath in timeline_clips:
+            cf.write(f"file '{_escape_concat_path(cpath)}'\n")
 
     subprocess.run(
         [
             "ffmpeg", "-y", "-threads", "2",
-            "-stream_loop", "-1", "-t", f"{safe_dur:.2f}", "-i", backdrop_motion_mp4,
-            "-vf", (
-                f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},tpad=stop_mode=clone:stop_duration=1.0,"
-                f"trim=duration={safe_dur:.2f},setpts=PTS-STARTPTS,format=yuv420p"
-            ),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-            "-r", str(FPS), "-t", f"{safe_dur:.2f}", base_mp4,
+            "-f", "concat", "-safe", "0", "-i", concat_list_path,
+            "-vf", f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={FPS},format=yuv420p",
+            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.2f}", base_mp4,
         ],
         check=True,
     )
