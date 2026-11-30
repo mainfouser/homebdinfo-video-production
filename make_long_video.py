@@ -32,7 +32,8 @@ GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or 
 GITHUB_REPOSITORY = (os.environ.get("GITHUB_REPOSITORY") or os.environ.get("GH_REPO") or "").strip()
 GITHUB_RUN_NUMBER = os.environ.get("GITHUB_RUN_NUMBER", "1").strip()
 
-BRAND_NAME = "HomeBDinfo"
+BRAND_NAME = "হোম বিডি ইনফো"
+BRAND_NAME_EN = "HomeBDinfo"
 
 BGM_FILE = "bgm.mp3"
 LOGO_FILE = "logo.png"
@@ -119,7 +120,7 @@ def send_telegram_message(text: str, reply_markup: dict = None, disable_preview:
 def upload_release_asset(mp4_path: str, thumb_path: str, topic_id: str) -> dict:
     file_name = os.path.basename(mp4_path)
     tag_name = f"long-{topic_id}-r{GITHUB_RUN_NUMBER}-{int(time.time())}"
-    release_title = f"{BRAND_NAME} Long Video: {topic_id} (Run #{GITHUB_RUN_NUMBER})"
+    release_title = f"{BRAND_NAME_EN} Long Video: {topic_id} (Run #{GITHUB_RUN_NUMBER})"
 
     if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
         return {
@@ -139,7 +140,7 @@ def upload_release_asset(mp4_path: str, thumb_path: str, topic_id: str) -> dict:
     payload = {
         "tag_name": tag_name,
         "name": release_title,
-        "body": f"Automated 16:9 long video release for Topic ID {topic_id} • {BRAND_NAME}.",
+        "body": f"Automated 16:9 long video release for Topic ID {topic_id} • {BRAND_NAME_EN}.",
         "draft": False,
         "prerelease": False,
     }
@@ -232,7 +233,7 @@ def send_four_button_approval(
     release_url = release_info.get("release_url", "")
 
     caption_lines = [
-        f"🎬 <b>নতুন ১৬:৯ লং ভিডিও তৈরি হয়েছে • {tg_escape(BRAND_NAME)}</b>",
+        f"🎬 <b>নতুন ১৬:৯ লং ভিডিও তৈরি হয়েছে • {tg_escape(BRAND_NAME_EN)}</b>",
         "",
         f"📌 <b>Topic ID:</b> <code>{tg_escape(topic_id)}</code>",
         f"📝 <b>Title:</b> {tg_escape(title)}",
@@ -244,7 +245,8 @@ def send_four_button_approval(
         caption_lines.append(f"🏷 <b>Release:</b> <a href='{tg_escape(release_url)}'>Open GitHub Release</a>")
     caption_lines.append("")
     caption_lines.append("▶️ ডাউনলোড ছাড়াই টেলিগ্রাম প্লেয়ারে ভিডিওটি প্লে করে দেখুন। প্রয়োজনে Edit Script চাপুন, অথবা নিচের অনুমোদন বাটন ব্যবহার করুন:")
-    caption = "\n".join(caption_lines)
+    caption = "
+".join(caption_lines)
 
     markup = {
         "inline_keyboard": [
@@ -407,28 +409,28 @@ META_HEADING_STANDALONE_RE = re.compile(
 SALAM_FIX_PATTERNS = [
     (
         re.compile(
-            r"\bআসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?\b",
+            r"আসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"\bআসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
+            r"আসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"\bআসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
+            r"আসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"\bআসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু\b",
+            r"আসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
@@ -515,7 +517,8 @@ def strip_visual_stage_directions(text: str) -> str:
             s = after
         cleaned_lines.append(s)
 
-    normalized = normalize_salam_and_headings("\n".join(cleaned_lines))
+    normalized = normalize_salam_and_headings("
+".join(cleaned_lines))
     return normalized.strip()
 
 
@@ -537,7 +540,7 @@ def clean_voiceover_script(text: str) -> str:
         t,
     )
     t = re.sub(
-        r"\b(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)\b",
+        r"(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)",
         lambda m: _spell_domain_for_tts(m.group(0)),
         t,
         flags=re.IGNORECASE,
@@ -588,7 +591,7 @@ def split_clauses_for_tts(script: str) -> List[Dict]:
 
 
 def _has_important_number_or_date(text: str) -> bool:
-    if re.search(r"(?:\d+|[\u09e6-\u09ef]+)", text):
+    if re.search(r"(?:\d+|[০-৯]+)", text):
         return True
     date_or_time_words = [
         "তারিখ", "সাল", "মাস", "দিন", "বছর", "সময়সীমা", "শেষ তারিখ", "আগামী",
@@ -690,8 +693,9 @@ def _concat_wav_files_via_list(wav_files: List[str], out_wav: str, work_dir: str
     list_txt = os.path.join(work_dir, f"concat_list_{int(time.time()*1000)%100000}.txt")
     with open(list_txt, "w", encoding="utf-8") as lf:
         for nf in normalized_files:
-            abs_nf = os.path.abspath(nf).replace("\\", "/")
-            lf.write(f"file '{abs_nf}'\n")
+            abs_nf = os.path.abspath(nf).replace("\", "/")
+            lf.write(f"file '{abs_nf}'
+")
 
     subprocess.run(
         [
@@ -966,7 +970,7 @@ def create_minimal_watermark_png(out_path: str):
     en_font = find_font(LATIN_FONT_PATHS, 26)
     probe_img = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
     pdraw = ImageDraw.Draw(probe_img)
-    txt_w = measure_mixed_text_width(pdraw, BRAND_NAME, bn_font, en_font)
+    txt_w = measure_mixed_text_width(pdraw, BRAND_NAME_EN, bn_font, en_font)
 
     has_logo = os.path.exists(LOGO_FILE)
     logo_space = 68 if has_logo else 0
@@ -994,7 +998,7 @@ def create_minimal_watermark_png(out_path: str):
             text_x = 74
         except Exception:
             pass
-    render_mixed_text_line(draw, text_x, 19, BRAND_NAME, bn_font, en_font, fill=(255, 255, 255, 255))
+    render_mixed_text_line(draw, text_x, 19, BRAND_NAME_EN, bn_font, en_font, fill=(255, 255, 255, 255))
     img.save(out_path, "PNG")
 
 
@@ -1139,12 +1143,12 @@ def create_thumbnail_jpg(
 
     bn_p = find_font(BENGALI_FONT_PATHS, 26)
     en_p = find_font(LATIN_FONT_PATHS, 26)
-    pw_txt = measure_mixed_text_width(draw, BRAND_NAME, bn_p, en_p)
+    pw_txt = measure_mixed_text_width(draw, BRAND_NAME_EN, bn_p, en_p)
     pill_w, pill_h = max(320, pw_txt + 64), 52
     px0 = VIDEO_WIDTH - pill_w - 72
     py0 = 86
     draw.rounded_rectangle([px0, py0, px0 + pill_w, py0 + pill_h], radius=26, fill=(250, 204, 21, 255))
-    render_mixed_text_line(draw, px0 + (pill_w - pw_txt) // 2, py0 + 10, BRAND_NAME, bn_p, en_p, fill=(7, 18, 30, 255))
+    render_mixed_text_line(draw, px0 + (pill_w - pw_txt) // 2, py0 + 10, BRAND_NAME_EN, bn_p, en_p, fill=(7, 18, 30, 255))
 
     clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
     bn_t = find_font(BENGALI_FONT_PATHS, 66)
@@ -1244,14 +1248,14 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
         h2_y = int(h1_y + 72 + (1.0 - ease_sub) * 14)
         render_mixed_text_line(draw, (VIDEO_WIDTH - w2) // 2, h2_y, h2, bn_sub, en_sub, fill=(250, 204, 21, 255))
 
-        blw = measure_mixed_text_width(draw, BRAND_NAME, bn_brand, en_brand)
+        blw = measure_mixed_text_width(draw, BRAND_NAME_EN, bn_brand, en_brand)
         bw, bh = max(540, blw + 90), 82
         bscale = 0.96 + 0.04 * ease_dom
         cbw, cbh = int(bw * bscale), int(bh * bscale)
         bx0 = (VIDEO_WIDTH - cbw) // 2
         by0 = int(h2_y + 74 + (1.0 - ease_dom) * 14 + (bh - cbh) // 2)
         draw.rounded_rectangle([bx0, by0, bx0 + cbw, by0 + cbh], radius=22, fill=(250, 204, 21, 255))
-        render_mixed_text_line(draw, (VIDEO_WIDTH - blw) // 2, by0 + 15, BRAND_NAME, bn_brand, en_brand, fill=(7, 18, 30, 255))
+        render_mixed_text_line(draw, (VIDEO_WIDTH - blw) // 2, by0 + 15, BRAND_NAME_EN, bn_brand, en_brand, fill=(7, 18, 30, 255))
 
         frame_path = os.path.join(frames_dir, f"outro_{f_idx:04d}.png")
         img.convert("RGB").save(frame_path, "PNG")
@@ -1290,7 +1294,7 @@ def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration
     """স্থির ছবির বদলে zoompan ফিল্টার ব্যবহার করে স্মুথ Ken Burns জুম-ইন ভিডিও তৈরি করে।"""
     safe_dur = max(1, int(duration))
     total_frames = max(1, safe_dur * FPS)
-    zoom_expr = f"min(1.09\\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
+    zoom_expr = f"min(1.09\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
     x_expr = "iw/2-(iw/zoom/2)"
     y_expr = "ih/2-(ih/zoom/2)"
 
@@ -1357,7 +1361,7 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
     for cl in clauses:
         if _is_intro_or_salam_only(cl):
             continue
-        norm_key = re.sub(r"[^\w\u0980-\u09ff]+", "", cl.lower())
+        norm_key = re.sub(r"[^\wঀ-৿]+", "", cl.lower())
         if not norm_key or norm_key in seen_norm:
             continue
         seen_norm.add(norm_key)
@@ -1418,7 +1422,7 @@ def create_dynamic_topic_graphic_clip(
             sp = re.sub(r"https?://\S+", "", strip_visual_stage_directions(p)).strip()
             if _is_intro_or_salam_only(sp):
                 continue
-            pkey = re.sub(r"[^\w\u0980-\u09ff]+", "", sp.lower())
+            pkey = re.sub(r"[^\wঀ-৿]+", "", sp.lower())
             if not pkey or pkey in seen_pt:
                 continue
             seen_pt.add(pkey)
@@ -1591,8 +1595,8 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 # 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY (ZERO BLACK SCREEN)
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
-    abs_p = os.path.abspath(path_str).replace("\\", "/")
-    return abs_p.replace("'", "'\\''")
+    abs_p = os.path.abspath(path_str).replace("\", "/")
+    return abs_p.replace("'", "'\''")
 
 
 def _create_blank_subtitle_mov(out_mov: str, duration: float):
@@ -1657,9 +1661,12 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     concat_file = os.path.join(sub_dir, "sub_concat.txt")
     with open(concat_file, "w", encoding="utf-8") as f:
         for img_path, dur in valid_entries:
-            f.write(f"file '{_escape_concat_path(img_path)}'\n")
-            f.write(f"duration {dur:.3f}\n")
-        f.write(f"file '{_escape_concat_path(valid_entries[-1][0])}'\n")
+            f.write(f"file '{_escape_concat_path(img_path)}'
+")
+            f.write(f"duration {dur:.3f}
+")
+        f.write(f"file '{_escape_concat_path(valid_entries[-1][0])}'
+")
 
     sub_mov = os.path.join(work_dir, "kinetic_track_16x9.mov")
     try:
@@ -1690,7 +1697,7 @@ def _build_base_visual_layer(
     visual_clips: List[str],
     base_mp4: str,
     work_dir: str,
-    fallback_title: str = BRAND_NAME,
+    fallback_title: str = BRAND_NAME_EN,
     fallback_script: str = "",
 ):
     safe_dur = max(1.0, float(voice_dur))
@@ -1737,7 +1744,8 @@ def _build_base_visual_layer(
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as cf:
         for cpath in timeline_clips:
-            cf.write(f"file '{_escape_concat_path(cpath)}'\n")
+            cf.write(f"file '{_escape_concat_path(cpath)}'
+")
 
     subprocess.run(
         [
@@ -1888,8 +1896,10 @@ def process_scheduled_publishes(spreadsheet, now_dt: datetime):
                     if notes_idx < len(headers):
                         ws.update_cell(r_i + 1, notes_idx + 1, f"{platform_label} scheduled slot reached & marked published.")
                     send_telegram_message(
-                        f"⏰ <b>{tg_escape(platform_label)} Scheduled Publish Triggered</b>\n"
-                        f"• <b>Topic ID:</b> <code>{tg_escape(row[0])}</code>\n"
+                        f"⏰ <b>{tg_escape(platform_label)} Scheduled Publish Triggered</b>
+"
+                        f"• <b>Topic ID:</b> <code>{tg_escape(row[0])}</code>
+"
                         f"• <b>Title:</b> {tg_escape(row[1] if len(row) > 1 else '')}"
                     )
 
@@ -1981,7 +1991,7 @@ def sync_publish_queues_from_production(spreadsheet, now_dt: datetime):
 
 
 def main():
-    print(f"Starting 16:9 {BRAND_NAME} Long Video Production Pipeline...")
+    print(f"Starting 16:9 {BRAND_NAME_EN} Long Video Production Pipeline...")
     try:
         spreadsheet = get_google_sheet()
         print(f"✅ Successfully connected to Google Sheet: {spreadsheet.title}")
@@ -2037,6 +2047,8 @@ def main():
         tid = str(r[0] if len(r) > 0 else "").strip()
         if not tid:
             continue
+        
+        # specific TOPIC_ID থাকলে অন্যগুলো স্কিপ
         if TOPIC_ID and tid.upper() != TOPIC_ID.upper():
             continue
 
@@ -2044,8 +2056,10 @@ def main():
         if existing_prod:
             _, p_row = existing_prod
             p_status = str(p_row[pmap.get("Production Status", 2)] if len(p_row) > 2 else "").strip().upper()
-            if p_status == "REGENERATE_REQUESTED":
-                candidates.append((idx + 2, r, True))
+            # REJECTED বাদে নির্দিষ্ট TOPIC_ID হলে অথবা REGENERATE_REQUESTED / QUEUED যেকোনো স্ট্যাটাসে ক্যান্ডিডেট হিসেবে গণ্য হবে
+            if p_status != "REJECTED":
+                is_regen = (p_status == "REGENERATE_REQUESTED")
+                candidates.append((idx + 2, r, is_regen))
         else:
             candidates.append((idx + 2, r, False))
 
@@ -2151,7 +2165,7 @@ def main():
             dur_str,
             "Passed",
             "Pending Approval",
-            f"Regenerated 16:9 {BRAND_NAME} long video." if is_regen else f"Generated 16:9 {BRAND_NAME} long video; awaiting approval.",
+            f"Regenerated 16:9 {BRAND_NAME_EN} long video." if is_regen else f"Generated 16:9 {BRAND_NAME_EN} long video; awaiting approval.",
             stamp,
             release_id,
             asset_url,
