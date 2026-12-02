@@ -524,7 +524,7 @@ def clean_voiceover_script(text: str) -> str:
     t = strip_visual_stage_directions(text)
     t = re.sub(r"```[\s\S]*?```", " ", t)
     t = re.sub(
-        r"(?:হোম\s*বিডি\s*ইনফো\s*(?:ডট\s*কম)?|HoneBDunfo|HomeBDInfo)\s*\(?homebdinfo\.com\)?",
+        r"(?:হোম\s*বিডি\s*ইনফো\s*(?:ডট\s*কম)?|HomeBDinfo|HomeBDInfo)\s*\(?homebdinfo\.com\)?",
         BRAND_NAME,
         t,
         flags=re.IGNORECASE,
@@ -1854,6 +1854,49 @@ def build_final_long_video(
 # ---------------------------------------------------------
 # 8. SHEET QUEUE & PUBLISHING ORCHESTRATOR
 # ---------------------------------------------------------
+def _parse_schedule_dt(raw_val: str):
+    txt = str(raw_val or "").strip()
+    if not txt:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(txt[:19], fmt)
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(txt.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+    except Exception:
+        return None
+
+
+def _upsert_publishing_row(
+    ws,
+    row_map: Dict[str, int],
+    topic_id: str,
+    title: str,
+    status: str,
+    video_url: str,
+    sched_time: str,
+    pub_time: str,
+    note: str,
+):
+    tid_u = topic_id.strip().upper()
+    row_values = [topic_id, title, status, video_url, sched_time, pub_time, "", note]
+    if tid_u in row_map:
+        r_num = row_map[tid_u]
+        existing = ws.row_values(r_num)
+        cur_status = str(existing[2] if len(existing) > 2 else "").strip().lower()
+        if cur_status.startswith("published"):
+            if video_url and (len(existing) <= 3 or not str(existing[3]).strip()):
+                ws.update_cell(r_num, 4, video_url)
+            return
+        ws.update(f"A{r_num}:H{r_num}", [row_values])
+    else:
+        ws.append_row(row_values)
+        row_map[tid_u] = len(ws.get_all_values())
+
+
 def process_scheduled_publishes(spreadsheet, now_dt: datetime):
     for sheet_name, platform_label in [("YouTube Publishing", "YouTube"), ("Facebook Publishing", "Facebook")]:
         try:
@@ -1876,11 +1919,8 @@ def process_scheduled_publishes(spreadsheet, now_dt: datetime):
             st = str(row[status_idx] if status_idx < len(row) else "").strip().lower()
             sched_str = str(row[sched_idx] if sched_idx < len(row) else "").strip()
             if "schedul" in st and sched_str:
-                try:
-                    sched_dt = datetime.fromisoformat(sched_str.replace("Z", "+00:00"))
-                    if sched_dt.tzinfo is not None:
-                        sched_dt = sched_dt.replace(tzinfo=None)
-                except Exception:
+                sched_dt = _parse_schedule_dt(sched_str)
+                if not sched_dt:
                     continue
                 if now_dt >= sched_dt:
                     ws.update_cell(r_i + 1, status_idx + 1, "Published (Scheduled Time Reached)")
@@ -1955,30 +1995,8 @@ def sync_publish_queues_from_production(spreadsheet, now_dt: datetime):
         else:
             continue
 
-        tid_u = tid.upper()
-        if tid_u not in yt_map:
-            yt_ws.append_row([tid, title, st_label, vid_url, sched_time, pub_time, "", note_txt])
-            yt_map[tid_u] = len(yt_ws.get_all_values())
-        else:
-            yt_ws.update_cell(yt_map[tid_u], 3, st_label)
-            if vid_url:
-                yt_ws.update_cell(yt_map[tid_u], 4, vid_url)
-            if sched_time:
-                yt_ws.update_cell(yt_map[tid_u], 5, sched_time)
-            if pub_time:
-                yt_ws.update_cell(yt_map[tid_u], 6, pub_time)
-
-        if tid_u not in fb_map:
-            fb_ws.append_row([tid, title, st_label, vid_url, sched_time, pub_time, "", note_txt])
-            fb_map[tid_u] = len(fb_ws.get_all_values())
-        else:
-            fb_ws.update_cell(fb_map[tid_u], 3, st_label)
-            if vid_url:
-                fb_ws.update_cell(fb_map[tid_u], 4, vid_url)
-            if sched_time:
-                fb_ws.update_cell(fb_map[tid_u], 5, sched_time)
-            if pub_time:
-                fb_ws.update_cell(fb_map[tid_u], 6, pub_time)
+        _upsert_publishing_row(yt_ws, yt_map, tid, title, st_label, vid_url, sched_time, pub_time, note_txt)
+        _upsert_publishing_row(fb_ws, fb_map, tid, title, st_label, vid_url, sched_time, pub_time, note_txt)
 
 
 def main():
