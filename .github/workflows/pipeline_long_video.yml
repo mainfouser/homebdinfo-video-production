@@ -1,87 +1,56 @@
-name: Generate Long Video (16:9)
+name: HomeBDinfo 16:9 Long Video Pipeline
 
 on:
+  schedule:
+    - cron: '0 */2 * * *'
   workflow_dispatch:
     inputs:
       topic_id:
-        description: "Optional specific Topic ID from Video Script sheet (leave empty for next pending)"
+        description: 'Optional Topic ID to process'
         required: false
-        default: ""
+        default: ''
       max_videos:
-        description: "How many long videos to process in this run"
+        description: 'Max videos to generate in one run'
         required: false
-        default: "1"
+        default: '1'
+      voice_name:
+        description: 'Edge TTS voice name'
+        required: false
+        default: 'bn-BD-NabanitaNeural'
 
-permissions:
-  contents: write
+concurrency:
+  group: homebdinfo-long-video-pipeline
+  cancel-in-progress: false
 
 jobs:
   build-long-video:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install system dependencies (ffmpeg, fonts)
+      - name: Set up Python and system fonts/FFmpeg
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-extra fonts-noto-cjk fonts-dejavu-core
+          python3 -m pip install --upgrade pip
+          pip install requests gspread google-auth edge-tts pillow
 
-      - name: Install Python packages
-        run: |
-          python -m pip install --upgrade pip
-          pip install edge-tts gspread google-auth Pillow requests
-
-      - name: Generate Long Video
-        id: generate_video
+      - name: Run 16:9 Long Video Generator & Queue Sync
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
-          TOPIC_ID: ${{ github.event.inputs.topic_id }}
-          MAX_VIDEOS: ${{ github.event.inputs.max_videos }}
-          VOICE_NAME: ${{ vars.VOICE_NAME || 'bn-BD-NabanitaNeural' }}
+          TOPIC_ID: ${{ github.event.inputs.topic_id || '' }}
+          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '1' }}
+          VOICE_NAME: ${{ github.event.inputs.voice_name || 'bn-BD-NabanitaNeural' }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: |
-          mkdir -p output
-          python make_long_video.py
-          if compgen -G "output/*.mp4" > /dev/null; then
-            echo "has_video=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_video=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Upload generated long video artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: homebdinfo-long-videos-${{ github.run_number }}
-          path: output/*.mp4
-          if-no-files-found: ignore
-
-      - name: Send Failure Notification to Telegram
-        if: failure()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          MSG="🚨 <b>GitHub Actions Video Generation Failed!</b>%0A• <b>Workflow:</b> Generate Long Video (16:9)%0A• <b>Run ID:</b> #${{ github.run_number }}%0A• <b>Link:</b> <a href='${RUN_URL}'>View Failed Job Log</a>"
-
-          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-              --data-urlencode "text=${MSG}" \
-              -d "parse_mode=HTML" > /dev/null
-          fi
+          python3 make_long_video.py
