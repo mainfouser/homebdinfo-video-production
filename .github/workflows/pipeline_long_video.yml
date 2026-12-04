@@ -37,7 +37,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-extra fonts-noto-cjk fonts-dejavu-core
           python3 -m pip install --upgrade pip
-          pip install requests gspread google-auth edge-tts pillow
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install requests gspread google-auth edge-tts pillow playwright
+          playwright install --with-deps chromium
 
       - name: Run 16:9 Long Video Generator & Queue Sync
         env:
