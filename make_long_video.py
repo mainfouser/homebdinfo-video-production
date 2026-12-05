@@ -32,6 +32,7 @@ SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "").strip()
 TOPIC_ID = os.environ.get("TOPIC_ID", "").strip()
 MAX_VIDEOS = int(os.environ.get("MAX_VIDEOS", "1") or "1")
 VOICE_NAME = os.environ.get("VOICE_NAME", "bn-BD-NabanitaNeural").strip()
+PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
@@ -117,7 +118,9 @@ def send_telegram_message(text: str, reply_markup: dict = None, disable_preview:
             payload["reply_markup"] = reply_markup
         res = requests.post(url, json=payload, timeout=25)
         if res.ok:
-            return res.json()
+            data = res.json()
+            msg_id = str((data.get("result") or {}).get("message_id", "") or "")
+            return {"raw": data, "message_id": msg_id}
         print(f"Telegram sendMessage warning ({res.status_code}): {res.text[:400]}")
     except Exception as exc:
         print(f"Telegram sendMessage error: {exc}")
@@ -228,9 +231,9 @@ def send_four_button_approval(
     release_info: dict,
     duration_sec: float,
     work_dir: str = "",
-):
+) -> str:
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        return
+        return ""
 
     size_mb = os.path.getsize(mp4_path) / (1024 * 1024) if os.path.exists(mp4_path) else 0.0
     mins = int(duration_sec // 60)
@@ -301,7 +304,7 @@ def send_four_button_approval(
             )
             if res.ok and res.json().get("ok"):
                 print("✅ Sent streaming video player directly to Telegram.")
-                return
+                return str((res.json().get("result") or {}).get("message_id", "") or "")
             print(f"Telegram sendVideo file warning ({res.status_code}): {res.text[:400]}")
         except Exception as exc:
             print(f"Telegram sendVideo file upload error: {exc}")
@@ -331,7 +334,7 @@ def send_four_button_approval(
             )
             if res.ok and res.json().get("ok"):
                 print("✅ Sent streaming video via GitHub release URL to Telegram.")
-                return
+                return str((res.json().get("result") or {}).get("message_id", "") or "")
             print(f"Telegram sendVideo URL warning ({res.status_code}): {res.text[:400]}")
         except Exception as exc:
             print(f"Telegram sendVideo URL error: {exc}")
@@ -352,16 +355,23 @@ def send_four_button_approval(
                 )
                 if p_res.ok and p_res.json().get("ok"):
                     print("✅ Sent preview photo + 4 approval buttons to Telegram.")
-                    return
+                    return str((p_res.json().get("result") or {}).get("message_id", "") or "")
         except Exception as exc:
             print(f"Telegram sendPhoto fallback error: {exc}")
 
-    send_telegram_message(caption, reply_markup=markup, disable_preview=False)
+    msg_res = send_telegram_message(caption, reply_markup=markup, disable_preview=False)
+    return str((msg_res or {}).get("message_id", "") or "")
 
 
 # ---------------------------------------------------------
 # 3. GOOGLE SHEETS HELPERS
 # ---------------------------------------------------------
+QUEUE_HEADERS = [
+    "Topic ID", "Title", "Script", "Image URLs", "Status",
+    "Video URL", "Release URL", "Telegram Msg ID", "Scheduled Time", "Updated At"
+]
+
+
 def get_google_sheet():
     if not GOOGLE_SERVICE_ACCOUNT_JSON or not SPREADSHEET_ID:
         raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON এবং SPREADSHEET_ID সেট করা নেই।")
@@ -395,6 +405,100 @@ def get_or_create_worksheet(spreadsheet, title: str, headers: list):
 
 def col_index_map(headers: list) -> dict:
     return {str(h).strip(): i for i, h in enumerate(headers)}
+
+
+def sync_from_production_sheets(spreadsheet, ws_queue):
+    """
+    Syncs queued/regenerated rows from Video Production + Video Script into LongVideoQueue
+    when LongVideoQueue lacks them or Video Production requests regeneration.
+    """
+    try:
+        ws_prod = spreadsheet.worksheet("Video Production")
+        ws_script = spreadsheet.worksheet("Video Script")
+    except gspread.WorksheetNotFound:
+        return
+
+    prod_rows = ws_prod.get_all_values()
+    script_rows = ws_script.get_all_values()
+    if not prod_rows or len(prod_rows) < 2:
+        return
+
+    pmap = col_index_map(prod_rows[0])
+    smap = col_index_map(script_rows[0]) if script_rows else {}
+
+    script_by_tid = {}
+    for sr in script_rows[1:]:
+        if sr and str(sr[0] or "").strip():
+            script_by_tid[str(sr[0]).strip().upper()] = sr
+
+    q_rows = ws_queue.get_all_values()
+    q_headers = q_rows[0] if q_rows else QUEUE_HEADERS
+    qmap = col_index_map(q_headers)
+
+    q_row_by_tid = {}
+    for idx, qr in enumerate(q_rows[1:], start=2):
+        if qr and str(qr[0] or "").strip():
+            q_row_by_tid[str(qr[0]).strip().upper()] = (idx, qr)
+
+    def _pget(r, name, default=""):
+        i = pmap.get(name)
+        return str(r[i] or "").strip() if i is not None and i < len(r) else default
+
+    def _sget(r, name, default=""):
+        i = smap.get(name)
+        return str(r[i] or "").strip() if i is not None and i < len(r) else default
+
+    for pr in prod_rows[1:]:
+        tid = _pget(pr, "Topic ID")
+        if not tid:
+            continue
+        p_status = _pget(pr, "Production Status").upper()
+        title = _pget(pr, "Video Title") or tid
+        s_row = script_by_tid.get(tid.upper(), [])
+        script_txt = _sget(s_row, "Voiceover Script") if s_row else ""
+        if not script_txt:
+            continue
+
+        existing = q_row_by_tid.get(tid.upper())
+        if p_status == "REGENERATE_REQUESTED":
+            if existing:
+                q_rnum, qr = existing
+                q_status = str(qr[qmap.get("Status", 4)] or "").strip().upper() if qmap.get("Status", 4) < len(qr) else ""
+                if q_status not in ("PENDING", "QUEUED", "REGEN", "REGENERATE", "PROCESSING"):
+                    updates = [
+                        (qmap.get("Title", 1) + 1, title),
+                        (qmap.get("Script", 2) + 1, script_txt),
+                        (qmap.get("Status", 4) + 1, "REGEN"),
+                        (qmap.get("Updated At", 9) + 1, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                    ]
+                    for col_1b, val in updates:
+                        ws_queue.update_cell(q_rnum, col_1b, val)
+            else:
+                new_q = [""] * len(q_headers)
+                for col_name, val in [
+                    ("Topic ID", tid),
+                    ("Title", title),
+                    ("Script", script_txt),
+                    ("Image URLs", ""),
+                    ("Status", "REGEN"),
+                    ("Updated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                ]:
+                    if col_name in qmap:
+                        new_q[qmap[col_name]] = val
+                ws_queue.append_row(new_q)
+        elif p_status in ("QUEUED FOR GITHUB ACTIONS", "QUEUED", "PENDING") and not existing:
+            new_q = [""] * len(q_headers)
+            for col_name, val in [
+                ("Topic ID", tid),
+                ("Title", title),
+                ("Script", script_txt),
+                ("Image URLs", ""),
+                ("Status", "PENDING"),
+                ("Updated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            ]:
+                if col_name in qmap:
+                    new_q[qmap[col_name]] = val
+            ws_queue.append_row(new_q)
 
 
 # ---------------------------------------------------------
@@ -958,7 +1062,7 @@ def _download_image_url(url: str, out_path: str) -> bool:
         r = requests.get(
             str(url).strip(),
             timeout=25,
-            headers={"User-Agent": f"{BRAND_NAME_EN}Bot/15.0 (+https://homebdinfo.com)"},
+            headers={"User-Agent": f"{BRAND_NAME_EN}Bot/15.6 (+https://homebdinfo.com)"},
         )
         if not r.ok or not r.content:
             return False
@@ -977,6 +1081,39 @@ def _download_image_url(url: str, out_path: str) -> bool:
     except Exception as exc:
         print(f"Image URL download warning ({url[:80]}): {exc}")
         return False
+
+
+def _fetch_pixabay_images(query: str, count: int = 4) -> List[str]:
+    if not PIXABAY_API_KEY or not query:
+        return []
+    try:
+        resp = requests.get(
+            "https://pixabay.com/api/",
+            params={
+                "key": PIXABAY_API_KEY,
+                "q": query[:80],
+                "image_type": "photo",
+                "orientation": "horizontal",
+                "min_width": 1280,
+                "safesearch": "true",
+                "per_page": max(3, min(10, count * 2)),
+            },
+            timeout=20,
+        )
+        if not resp.ok:
+            return []
+        hits = resp.json().get("hits") or []
+        urls = []
+        for h in hits:
+            u = str(h.get("largeImageURL") or h.get("webformatURL") or "").strip()
+            if u.startswith(("http://", "https://")):
+                urls.append(u)
+            if len(urls) >= count:
+                break
+        return urls
+    except Exception as exc:
+        print(f"Pixabay search warning: {exc}")
+        return []
 
 
 def _render_html_slide_16_9(html_content: str, out_path: str) -> bool:
@@ -1026,6 +1163,10 @@ def prepare_16_9_visual_clips(
 
     visual_assets = []
     valid_urls = [u.strip() for u in (image_urls or []) if str(u).strip().startswith(("http://", "https://"))]
+    if not valid_urls and PIXABAY_API_KEY:
+        english_words = " ".join(re.findall(r"[A-Za-z]{3,}", title or "")) or "bangladesh document office guide"
+        valid_urls = _fetch_pixabay_images(english_words, count=4)
+
     for idx, u in enumerate(valid_urls[:8]):
         img_path = os.path.join(clips_dir, f"src_url_{idx}.jpg")
         if _download_image_url(u, img_path):
@@ -1107,7 +1248,6 @@ def prepare_16_9_visual_clips(
         _create_themed_16_9_canvas(title or BRAND_NAME, seed_offset=len(visual_assets) * 31).save(fallback_p, "JPEG", quality=92)
         visual_assets.append(fallback_p)
 
-    # v15: Non-repeating sequence + varied motion styles per clip (zero adjacent/repeated asset if possible)
     num_clips = max(len(visual_assets), min(12, max(4, int(total_duration // 9.5))))
     clip_dur = max(4.5, total_duration / num_clips)
 
@@ -1120,7 +1260,6 @@ def prepare_16_9_visual_clips(
         "drift_bottom_right",
     ]
 
-    # Build a non-repeating asset sequence across num_clips
     asset_sequence = []
     pool = list(visual_assets)
     random.shuffle(pool)
@@ -1359,7 +1498,6 @@ def create_brand_watermark_16_9(out_png: str) -> str:
     img = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # v15: শুধুমাত্র "HomeBDinfo" থাকবে, সাথে বাড়তি বাংলা নাম নয়
     label_txt = BRAND_NAME_EN
 
     if LOGO_FILE and os.path.exists(LOGO_FILE):
@@ -1393,7 +1531,6 @@ def render_motion_clip_16_9(clip_entry: Dict, out_mp4: str):
     motion = clip_entry.get("motion", "zoom_in_center")
     total_frames = max(30, int(round(dur * FPS)))
 
-    # Upscale slightly so pan/zoom never shows borders
     w_scale = int(VIDEO_WIDTH * 1.22)
     h_scale = int(VIDEO_HEIGHT * 1.22)
     dx_max = max(1, w_scale - VIDEO_WIDTH)
@@ -1595,19 +1732,16 @@ def assemble_final_16_9_video(
     filter_parts = ["[0:v]setpts=PTS-STARTPTS[v0]"]
     cur_label = "v0"
 
-    # Watermark throughout video
     nxt = "v_wm"
     filter_parts.append(f"[{cur_label}][4:v]overlay=0:0:shortest=1[{nxt}]")
     cur_label = nxt
 
-    # Hook overlay during first HOOK_DURATION seconds
     nxt = "v_hk"
     filter_parts.append(
         f"[{cur_label}][2:v]overlay=0:0:enable='between(t,0,{HOOK_DURATION:.2f})':shortest=1[{nxt}]"
     )
     cur_label = nxt
 
-    # Kinetic subtitles during voiceover window
     for idx_s, (_, st, en) in enumerate(sub_overlay_items):
         in_idx = 5 + idx_s
         nxt = f"v_s{idx_s}"
@@ -1616,7 +1750,6 @@ def assemble_final_16_9_video(
         )
         cur_label = nxt
 
-    # Outro overlay during final OUTRO_DURATION seconds
     outro_start = max(0.0, total_duration - OUTRO_DURATION)
     nxt = "v_out"
     filter_parts.append(
@@ -1662,14 +1795,12 @@ def _parse_image_urls(raw_val) -> List[str]:
 
 
 def process_pending_long_videos():
-    print(f"Starting 16:9 {BRAND_NAME_EN} Long Video Production Pipeline v15...")
+    print(f"Starting 16:9 {BRAND_NAME_EN} Long Video Production Pipeline v15.6...")
     spreadsheet = get_google_sheet()
 
-    queue_headers = [
-        "Topic ID", "Title", "Script", "Image URLs", "Status",
-        "Video URL", "Release URL", "Telegram Msg ID", "Scheduled Time", "Updated At"
-    ]
-    ws_queue = get_or_create_worksheet(spreadsheet, "LongVideoQueue", queue_headers)
+    ws_queue = get_or_create_worksheet(spreadsheet, "LongVideoQueue", QUEUE_HEADERS)
+    sync_from_production_sheets(spreadsheet, ws_queue)
+
     rows = ws_queue.get_all_values()
     if not rows or len(rows) < 2:
         print("LongVideoQueue has no data rows.")
@@ -1727,7 +1858,7 @@ def process_pending_long_videos():
                 work_dir=work_dir,
             )
             rel_info = upload_release_asset(mp4_path, thumb_path, t_id)
-            send_four_button_approval(
+            tg_msg_id = send_four_button_approval(
                 topic_id=t_id,
                 title=title,
                 mp4_path=mp4_path,
@@ -1740,6 +1871,8 @@ def process_pending_long_videos():
             set_col(row_num, "Status", "PENDING_APPROVAL")
             set_col(row_num, "Video URL", rel_info.get("asset_url", ""))
             set_col(row_num, "Release URL", rel_info.get("release_url", ""))
+            if tg_msg_id:
+                set_col(row_num, "Telegram Msg ID", tg_msg_id)
             set_col(row_num, "Updated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             generated_count += 1
         except Exception as exc:
@@ -1747,7 +1880,7 @@ def process_pending_long_videos():
             set_col(row_num, "Status", "ERROR")
             set_col(row_num, "Updated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
-    print(f"Completed 16:9 long video run (v15). Generated: {generated_count}")
+    print(f"Completed 16:9 long video run (v15.6). Generated: {generated_count}")
 
 
 if __name__ == "__main__":
