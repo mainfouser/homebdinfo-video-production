@@ -1,58 +1,32 @@
 name: HomeBDinfo 16:9 Long Video Pipeline
+on: schedule: - cron: '0 */2 * * *' workflow_dispatch: inputs: topic_id: description: 'Optional Topic ID to process' required: false default: '' max_videos: description: 'Max videos to generate in one run' required: false default: '1' voice_name: description: 'Edge TTS voice name' required: false default: 'bn-BD-NabanitaNeural'
+concurrency: group: homebdinfo-long-video-pipeline cancel-in-progress: false
+jobs: build-long-video: runs-on: ubuntu-latest permissions: contents: write
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
 
-on:
-  schedule:
-    - cron: '0 */2 * * *'
-  workflow_dispatch:
-    inputs:
-      topic_id:
-        description: 'Optional Topic ID to process'
-        required: false
-        default: ''
-      max_videos:
-        description: 'Max videos to generate in one run'
-        required: false
-        default: '1'
-      voice_name:
-        description: 'Edge TTS voice name'
-        required: false
-        default: 'bn-BD-NabanitaNeural'
+  - name: Set up Python and system fonts/FFmpeg
+    run: |
+      sudo apt-get update -qq
+      sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-extra fonts-noto-cjk fonts-dejavu-core
+      python3 -m pip install --upgrade pip
+      if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+      pip install requests gspread google-auth edge-tts pillow playwright
+      playwright install --with-deps chromium
 
-concurrency:
-  group: homebdinfo-long-video-pipeline
-  cancel-in-progress: false
-
-jobs:
-  build-long-video:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python and system fonts/FFmpeg
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-extra fonts-noto-cjk fonts-dejavu-core
-          python3 -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install requests gspread google-auth edge-tts pillow playwright
-          playwright install --with-deps chromium
-
-      - name: Run 16:9 Long Video Generator & Queue Sync
-        env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
-          TOPIC_ID: ${{ github.event.inputs.topic_id || '' }}
-          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '1' }}
-          VOICE_NAME: ${{ github.event.inputs.voice_name || 'bn-BD-NabanitaNeural' }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
-        run: |
-          python3 make_long_video.py
+  - name: Run 16:9 Long Video Generator & Queue Sync
+    env:
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+      SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+      TOPIC_ID: ${{ github.event.inputs.topic_id || '' }}
+      MAX_VIDEOS: ${{ github.event.inputs.max_videos || '1' }}
+      VOICE_NAME: ${{ github.event.inputs.voice_name || 'bn-BD-NabanitaNeural' }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_RUN_NUMBER: ${{ github.run_number }}
+    run: |
+      python3 make_long_video.py
