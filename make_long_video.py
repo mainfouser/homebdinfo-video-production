@@ -252,8 +252,7 @@ def send_four_button_approval(
         caption_lines.append(f"🏷 <b>Release:</b> <a href='{tg_escape(release_url)}'>Open GitHub Release</a>")
     caption_lines.append("")
     caption_lines.append("▶️ ডাউনলোড ছাড়াই টেলিগ্রাম প্লেয়ারে ভিডিওটি প্লে করে দেখুন। প্রয়োজনে Edit Script চাপুন, অথবা নিচের অনুমোদন বাটন ব্যবহার করুন:")
-    caption = "
-".join(caption_lines)
+    caption = "\n".join(caption_lines)
 
     markup = {
         "inline_keyboard": [
@@ -416,28 +415,28 @@ META_HEADING_STANDALONE_RE = re.compile(
 SALAM_FIX_PATTERNS = [
     (
         re.compile(
-            r"আসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?",
+            r" আসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)? ",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"আসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
+            r" আসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)? ",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"আসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
+            r" আসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)? ",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"আসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু",
+            r" আসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু ",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
@@ -522,8 +521,7 @@ def strip_visual_stage_directions(text: str) -> str:
             s = after
         cleaned_lines.append(s)
 
-    normalized = normalize_salam_and_headings("
-".join(cleaned_lines))
+    normalized = normalize_salam_and_headings("\n".join(cleaned_lines))
     return normalized.strip()
 
 
@@ -547,7 +545,7 @@ def clean_voiceover_script(text: str) -> str:
         t,
     )
     t = re.sub(
-        r"(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)",
+        r"\b(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)\b",
         lambda m: _spell_domain_for_tts(m.group(0)),
         t,
         flags=re.IGNORECASE,
@@ -700,9 +698,8 @@ def _concat_wav_files_via_list(wav_files: List[str], out_wav: str, work_dir: str
     list_txt = os.path.join(work_dir, f"concat_list_{int(time.time()*1000)%100000}.txt")
     with open(list_txt, "w", encoding="utf-8") as lf:
         for nf in normalized_files:
-            abs_nf = os.path.abspath(nf).replace("\", "/")
-            lf.write(f"file '{abs_nf}'
-")
+            abs_nf = os.path.abspath(nf).replace("\\", "/")
+            lf.write(f"file '{abs_nf}'\n")
 
     subprocess.run(
         [
@@ -1233,7 +1230,6 @@ def create_hook_banner_clip(
         frame = _draw_soft_drop_shadow(frame, card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift, radius=34, offset_y=14, shadow_alpha=46)
         draw = ImageDraw.Draw(frame)
 
-        # Dynamic clean elevated card with left accent stripe
         draw.rounded_rectangle(
             [card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift],
             radius=34,
@@ -1643,7 +1639,7 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
 def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: int = 9):
     safe_dur = max(1, int(duration))
     total_frames = max(1, safe_dur * FPS)
-    zoom_expr = f"min(1.09\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
+    zoom_expr = f"min(1.09\\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
     x_expr = "iw/2-(iw/zoom/2)"
     y_expr = "ih/2-(ih/zoom/2)"
 
@@ -1696,7 +1692,7 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
             return
 
         max_scroll_y = max(0, ih - VIDEO_HEIGHT)
-        scroll_expr = f"min({max_scroll_y}\,{max_scroll_y}*(on/{max(1, total_frames - 1)}))"
+        scroll_expr = f"min({max_scroll_y}\\,{max_scroll_y}*(on/{max(1, total_frames - 1)}))"
         subprocess.run(
             [
                 "ffmpeg", "-y", "-threads", "2", "-loop", "1", "-i", tall_framed_png,
@@ -2007,10 +2003,6 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
 
 
 def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int) -> str:
-    """Fully dynamic subheadline generator for any topic domain."""
-    joined = " ".join(points)
-    
-    # 1. Try finding key informative clauses from current points
     for pt in points:
         cleaned_pt = strip_visual_stage_directions(pt)
         if len(cleaned_pt) >= 12 and not _is_intro_or_salam_only(cleaned_pt):
@@ -2019,7 +2011,6 @@ def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int
                 return cleaned_pt.rstrip("।,;:—–-")
             return " ".join(words[:7]).rstrip("।,;:—–-") + "..."
 
-    # 2. Dynamic fallback using main topic headline
     clean_main = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(main_headline)).strip()
     words = clean_main.split()
     if len(words) >= 4:
@@ -2322,7 +2313,6 @@ def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]
 
 
 def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
-    """Rejects clips with heavy green-screen/chroma background or irrelevant medical scan visuals when not requested."""
     if not clip_path or not os.path.exists(clip_path):
         return True
     try:
@@ -2482,8 +2472,8 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 # 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY (ZERO BLACK SCREEN)
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
-    abs_p = os.path.abspath(path_str).replace("\", "/")
-    return abs_p.replace("'", "'\''")
+    abs_p = os.path.abspath(path_str).replace("\\", "/")
+    return abs_p.replace("'", "'\\''")
 
 
 def _create_blank_subtitle_mov(out_mov: str, duration: float):
@@ -2654,8 +2644,7 @@ def _build_base_visual_layer(
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as cf:
         for cpath in timeline_clips:
-            cf.write(f"file '{_escape_concat_path(cpath)}'
-")
+            cf.write(f"file '{_escape_concat_path(cpath)}'\n")
 
     subprocess.run(
         [
@@ -2694,7 +2683,6 @@ def build_final_long_video(
 
     seed_clip = visual_clips[0] if visual_clips else None
     
-    # Fully dynamic & intelligent Hook Line extraction
     clean_hook_override = strip_visual_stage_directions(hook_text_override)
     if clean_hook_override and len(clean_hook_override) >= 10:
         hook_line = clean_hook_override
@@ -2916,10 +2904,8 @@ def process_scheduled_publishes(spreadsheet, now_dt: datetime):
                     if notes_idx < len(headers):
                         ws.update_cell(r_i + 1, notes_idx + 1, f"{platform_label} scheduled slot reached & marked published.")
                     send_telegram_message(
-                        f"⏰ <b>{tg_escape(platform_label)} Scheduled Publish Triggered</b>
-"
-                        f"• <b>Topic ID:</b> <code>{tg_escape(row[0])}</code>
-"
+                        f"⏰ <b>{tg_escape(platform_label)} Scheduled Publish Triggered</b>\n"
+                        f"• <b>Topic ID:</b> <code>{tg_escape(row[0])}</code>\n"
                         f"• <b>Title:</b> {tg_escape(row[1] if len(row) > 1 else '')}"
                     )
 
