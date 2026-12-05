@@ -527,6 +527,8 @@ def strip_visual_stage_directions(text: str) -> str:
 
 def clean_voiceover_script(text: str) -> str:
     t = strip_visual_stage_directions(text)
+    t = re.sub(r"হোন\s*বিডি\s*ইনফো(?:\s*ডট\s*কম)?", BRAND_NAME, t, flags=re.IGNORECASE)
+    t = re.sub(r"সঠিক\s*জ্ঞানী", "সঠিক জ্ঞান", t)
     t = re.sub(r"```[\s\S]*?```", " ", t)
     t = re.sub(
         r"(?:হোম\s*বিডি\s*ইনফো\s*(?:ডট\s*কম)?|HomeBDinfo|HomeBDInfo)\s*\(?homebdinfo\.com\)?",
@@ -1889,12 +1891,22 @@ def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int
     return f"গুরুত্বপূর্ণ দিক ও নির্দেশনা — অংশ {clip_idx + 1}"
 
 
+def _shorten_card_point(point_text: str, max_words: int = 12) -> str:
+    s = re.sub(r"https?://\S+", "", strip_visual_stage_directions(point_text)).strip()
+    s = re.sub(r"\s+", " ", s)
+    words = s.split()
+    if len(words) <= max_words:
+        return s
+    trimmed = " ".join(words[:max_words]).rstrip("،,;:—–-")
+    return f"{trimmed}।"
+
+
 def create_dynamic_topic_graphic_clip(
     headline: str,
     bullet_points: List[str],
     work_dir: str,
     clip_idx: int,
-    duration: int = 9,
+    duration: int = 8,
     bg_footage_clip: Optional[str] = None,
 ) -> Optional[str]:
     try:
@@ -1905,8 +1917,8 @@ def create_dynamic_topic_graphic_clip(
         scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 70))
         img = Image.alpha_composite(img, scrim)
 
-        card_x0, card_y0 = 150, 175
-        card_x1, card_y1 = VIDEO_WIDTH - 150, VIDEO_HEIGHT - 170
+        card_x0, card_y0 = 150, 180
+        card_x1, card_y1 = VIDEO_WIDTH - 150, VIDEO_HEIGHT - 175
 
         img = _draw_soft_drop_shadow(img, card_x0, card_y0, card_x1, card_y1, radius=34, offset_y=14, shadow_alpha=42)
         draw = ImageDraw.Draw(img)
@@ -1919,37 +1931,39 @@ def create_dynamic_topic_graphic_clip(
             width=2,
         )
 
+        clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
         bn_badge = find_font(BENGALI_FONT_PATHS, 23)
         en_badge = find_font(LATIN_FONT_PATHS, 23)
-        badge_label = f"মূল পয়েন্ট #{clip_idx + 1}"
+        badge_label = f"{BRAND_NAME}  •  {clean_head}"
         bw_t = measure_mixed_text_width(draw, badge_label, bn_badge, en_badge)
-        badge_w = max(300, bw_t + 54)
+        badge_w = min(VIDEO_WIDTH - 220, max(360, bw_t + 60))
         badge_h = 42
         bx0 = (VIDEO_WIDTH - badge_w) // 2
         by0 = card_y0 - (badge_h // 2)
         draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=21, fill=(15, 23, 42, 255))
-        render_mixed_text_line(draw, bx0 + (badge_w - bw_t) // 2, by0 + 7, badge_label, bn_badge, en_badge, fill=(255, 255, 255, 255))
+        badge_disp = badge_label if bw_t + 60 <= badge_w else f"{BRAND_NAME}  •  গুরুত্বপূর্ণ নির্দেশনা"
+        bw_disp = measure_mixed_text_width(draw, badge_disp, bn_badge, en_badge)
+        render_mixed_text_line(draw, bx0 + (badge_w - bw_disp) // 2, by0 + 7, badge_disp, bn_badge, en_badge, fill=(255, 255, 255, 255))
 
-        clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
         bn_h = find_font(BENGALI_FONT_PATHS, 46)
         en_h = find_font(LATIN_FONT_PATHS, 42)
         h_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, card_x1 - card_x0 - 140)[:2]
 
-        cur_y = card_y0 + 44
+        cur_y = card_y0 + 48
         for hl in h_lines:
             hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
             render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(15, 23, 42, 255))
             cur_y += 62
 
-        draw.line([(card_x0 + 90, cur_y + 8), (card_x1 - 90, cur_y + 8)], fill=(226, 232, 240, 255), width=2)
-        cur_y += 30
+        draw.line([(card_x0 + 90, cur_y + 10), (card_x1 - 90, cur_y + 10)], fill=(226, 232, 240, 255), width=2)
+        cur_y += 36
 
-        bn_pt = find_font(BENGALI_FONT_PATHS, 34)
-        en_pt = find_font(LATIN_FONT_PATHS, 32)
+        bn_pt = find_font(BENGALI_FONT_PATHS, 36)
+        en_pt = find_font(LATIN_FONT_PATHS, 34)
         valid_pts = []
         seen_pt = set()
         for p in bullet_points:
-            sp = re.sub(r"https?://\S+", "", strip_visual_stage_directions(p)).strip()
+            sp = _shorten_card_point(p, max_words=11)
             if _is_intro_or_salam_only(sp):
                 continue
             pkey = re.sub(r"[^\w\u0980-\u09ff]+", "", sp.lower())
@@ -1957,18 +1971,18 @@ def create_dynamic_topic_graphic_clip(
                 continue
             seen_pt.add(pkey)
             valid_pts.append(sp)
-            if len(valid_pts) >= 3:
+            if len(valid_pts) >= 2:
                 break
 
         for pt in valid_pts:
-            if cur_y > card_y1 - 76:
+            if cur_y > card_y1 - 80:
                 break
-            pt_lines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, card_x1 - card_x0 - 180)[:2]
-            _draw_green_checkmark(draw, card_x0 + 82, cur_y + 22, size=18)
+            pt_lines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, card_x1 - card_x0 - 190)[:2]
+            _draw_green_checkmark(draw, card_x0 + 86, cur_y + 24, size=19)
             for pl in pt_lines:
-                render_two_tone_text_line(draw, card_x0 + 116, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
-                cur_y += 46
-            cur_y += 14
+                render_two_tone_text_line(draw, card_x0 + 122, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
+                cur_y += 48
+            cur_y += 18
 
         img.convert("RGB").save(card_png, "PNG")
         del img, scrim, draw
@@ -2186,13 +2200,15 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
     banned_tags = {
         "animal", "monkey", "baboon", "ape", "fire", "flame", "wildfire",
         "dog", "cat", "bird", "insect", "spider", "snake", "skull", "blood",
+        "teddy", "bear", "toy", "plush", "doll", "music", "musical", "note", "notes",
+        "snow", "winter storm", "blizzard", "frost", "ice", "mug", "pour", "pouring", "water",
         "green screen", "greenscreen", "chroma", "chromakey", "cartoon", "animation",
         "skeleton", "x-ray", "xray", "mri", "ct scan", "heart", "ecg", "ekg", "cardiogram", "pulse", "monitor", "hospital bed",
         "bitcoin", "crypto", "cryptocurrency", "blockchain", "hacker", "cyber", "matrix", "chess", "checkmate",
         "casino", "poker", "lottery", "neon", "abstract", "3d render", "futuristic", "sci-fi", "space", "galaxy", "drone", "concert", "party"
     }
     domain_allowed_hints = {
-        "land_law": ["document", "paper", "book", "law", "court", "office", "desk", "write", "writing", "pen", "sign", "contract", "map", "land", "house", "building", "meeting", "talk", "discussion", "read", "reading", "note", "table", "suit", "lawyer", "judge"],
+        "land_law": ["document", "paper", "book", "law", "court", "office", "desk", "write", "writing", "pen", "sign", "contract", "land", "house", "building", "meeting", "talk", "discussion", "read", "reading", "table", "suit", "lawyer", "judge"],
         "health_family": ["family", "child", "baby", "mother", "parent", "home", "care", "health", "winter", "warm", "cloth", "food", "eat", "sleep", "doctor", "smile", "indoor"],
         "travel_passport": ["airport", "passport", "plane", "flight", "travel", "bag", "luggage", "ticket", "terminal", "journey", "street", "city"],
         "finance_govt": ["money", "bank", "office", "calculator", "paper", "document", "chart", "business", "computer", "laptop", "desk", "meeting"],
@@ -2519,9 +2535,33 @@ def build_final_long_video(
         "-i", outro_mp4,
         "-loop", "1", "-t", f"{COVER_DURATION:.2f}", "-i", thumbnail_jpg,
     ]
+    effective_bgm_path = BGM_FILE if os.path.exists(BGM_FILE) else ""
+    if not effective_bgm_path:
+        synth_bgm = os.path.join(work_dir, "soft_ambient_bgm.wav")
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-threads", "2",
+                    "-f", "lavfi", "-i", f"sine=frequency=196:sample_rate=44100:duration={total_duration + 1.0:.2f}",
+                    "-f", "lavfi", "-i", f"sine=frequency=293.66:sample_rate=44100:duration={total_duration + 1.0:.2f}",
+                    "-filter_complex",
+                    "[0:a]volume=0.045,lowpass=f=420[a0];"
+                    "[1:a]volume=0.025,lowpass=f=600[a1];"
+                    "[a0][a1]amix=inputs=2:duration=shortest,tremolo=f=0.25:d=0.35,aformat=sample_fmts=fltp:channel_layouts=stereo",
+                    "-t", f"{total_duration + 1.0:.2f}", synth_bgm,
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if os.path.exists(synth_bgm) and os.path.getsize(synth_bgm) > 1024:
+                effective_bgm_path = synth_bgm
+        except Exception:
+            effective_bgm_path = ""
+
     bgm_idx = None
-    if os.path.exists(BGM_FILE):
-        final_inputs.extend(["-stream_loop", "-1", "-t", f"{total_duration:.2f}", "-i", BGM_FILE])
+    if effective_bgm_path:
+        final_inputs.extend(["-stream_loop", "-1", "-t", f"{total_duration:.2f}", "-i", effective_bgm_path])
         bgm_idx = 6
 
     f_parts = [
@@ -2536,12 +2576,14 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
+        body_vol = max(0.14, BGM_VOICE_VOLUME) if effective_bgm_path == BGM_FILE else 1.0
+        outro_vol = max(0.24, BGM_OUTRO_VOLUME) if effective_bgm_path == BGM_FILE else 1.35
         f_parts.extend([
-            f"[{bgm_idx}:a]atrim=0:{voice_dur:.2f},highpass=f=120,lowpass=f=2600,volume={BGM_VOICE_VOLUME},afade=t=in:st=0:d=0.6[bgm_body]",
-            f"[{bgm_idx}:a]atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=120,lowpass=f=2800,volume={BGM_OUTRO_VOLUME},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
+            f"[{bgm_idx}:a]atrim=0:{voice_dur:.2f},highpass=f=110,lowpass=f=2500,volume={body_vol:.3f},afade=t=in:st=0:d=0.7[bgm_body]",
+            f"[{bgm_idx}:a]atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[bgm_body][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
             f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[v_pad]",
-            f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.0 1.0':dropout_transition=2,volume=1.05[a_final]",
+            f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.15 0.85':dropout_transition=2,volume=1.08[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
@@ -2826,10 +2868,10 @@ def main():
             )
             substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
-            card_count = max(2, min(8, math.ceil(max(1, len(substantive_pts)) / 3)))
+            card_count = max(2, min(4, math.ceil(max(1, len(substantive_pts)) / 4)))
             card_clips = []
             for c_idx in range(card_count):
-                pts = substantive_pts[c_idx * 3 : c_idx * 3 + 3]
+                pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
                 if not pts:
                     break
                 bg_seed = stock_clips[c_idx % len(stock_clips)] if stock_clips else None
