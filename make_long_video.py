@@ -1871,16 +1871,26 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
 def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int) -> str:
     joined = " ".join(points)
     topic_rules = [
-        (["আইন", "ধারা", "দখল", "উদ্ধার", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি"], "আইনি ধারা ও প্রতিকারের নিয়ম"),
-        (["সময়", "সীমা", "মাস", "দিন", "তারিখ", "আবেদন", "নতুন"], "নির্ধারিত সময়সীমা ও করণীয়"),
-        (["দলিল", "খতিয়ান", "নামজারি", "পর্চা", "কাগজ", "প্রমাণ", "নথি"], "প্রয়োজনীয় কাগজপত্র ও প্রমাণ যাচাই"),
-        (["সতর্ক", "ভুল", "ঝুঁকি", "অবৈধ", "জরিমানা", "দখলদার"], "সতর্কতা ও এড়িয়ে চলার বিষয়"),
-        (["শিশু", "শীত", "স্বাস্থ্য", "যত্ন", "রোগ", "চিকিৎসা"], "নিরাপদ যত্ন ও স্বাস্থ্য পরামর্শ"),
-        (["টাকা", "খরচ", "ফি", "ব্যাংক", "আয়", "কর", "ভ্যাট"], "খরচ, ফি ও আর্থিক দিকনির্দেশনা"),
+        (["৬ মাস", "ছয় মাস", "৯ ধারা", "সময়সীমা", "সময়", "দিন", "তারিখ"], "দখল পুনরুদ্ধারের সময়সীমা ও ধারা"),
+        (["১৪৪", "১৪৫", "ফৌজদারি", "পুলিশ", "শান্তি", "শৃঙ্খলা"], "১৪৪ ও ১৪৫ ধারায় শান্তি-শৃঙ্খলা"),
+        (["জাল", "দলিল", "রেজিস্ট্রি", "বাতিল", "এজাহার", "থানা"], "জাল দলিল যাচাই ও আইনি ব্যবস্থা"),
+        (["খতিয়ান", "পর্চা", "নামজারি", "মিউটেশন", "কাগজ", "নথি", "প্রমাণ"], "খতিয়ান, পর্চা ও নামজারি যাচাই"),
+        (["সার্ভে", "মাপ", "সাক্ষ্য", "প্রতিবেশী", "নোটিশ", "আইনজীবী"], "সার্ভে, সাক্ষ্য ও আইনি নোটিশ"),
+        (["ই-নামজারি", "অনলাইন", "ডিজিটাল", "সীমানা", "সাইনবোর্ড", "চাষাবাদ"], "ডিজিটাল সেবা ও জমি সুরক্ষার উপায়"),
+        (["আপস", "লেনদেন", "দেওয়ানি", "আদালত", "মালিকানা", "দখল"], "মালিকানা, দখল ও স্থায়ী সমাধান"),
+    ]
+    fallback_titles = [
+        "দখল পুনরুদ্ধারের আইনি নিয়ম",
+        "প্রয়োজনীয় নথি ও প্রমাণ যাচাই",
+        "সতর্কতা ও করণীয় পদক্ষেপ",
+        "আদালত ও প্রশাসনিক প্রতিকার",
+        "জমি সুরক্ষায় বাস্তব পরামর্শ",
+        "ভুল এড়িয়ে চলার নির্দেশনা",
     ]
     for keys, sub_h in topic_rules:
         if any(k in joined for k in keys):
             return sub_h
+    return fallback_titles[clip_idx % len(fallback_titles)]
     clean_main = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(main_headline)).strip()
     words = clean_main.split()
     if len(words) >= 5:
@@ -1995,6 +2005,72 @@ def create_dynamic_topic_graphic_clip(
         return clip_mp4 if (os.path.exists(clip_mp4) and os.path.getsize(clip_mp4) > 1024) else None
     except Exception as exc:
         print(f"Warning: dynamic topic graphic clip error: {exc}")
+        return None
+
+
+def create_cinematic_scene_clip(
+    title: str,
+    focus_text: str,
+    work_dir: str,
+    scene_idx: int,
+    duration: int = 7,
+) -> Optional[str]:
+    try:
+        scene_png = os.path.join(work_dir, f"cinematic_scene_{scene_idx}.png")
+        scene_mp4 = os.path.join(work_dir, f"cinematic_scene_{scene_idx}.mp4")
+
+        palettes = [
+            ((15, 23, 42), (20, 83, 45), (22, 163, 74)),
+            ((17, 24, 39), (30, 58, 138), (59, 130, 246)),
+            ((24, 24, 27), (120, 53, 15), (245, 158, 11)),
+            ((15, 23, 42), (88, 28, 135), (168, 85, 247)),
+        ]
+        c_top, c_bot, c_acc = palettes[scene_idx % len(palettes)]
+
+        img = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (*c_top, 255))
+        draw = ImageDraw.Draw(img)
+        for y in range(0, VIDEO_HEIGHT, 4):
+            t = y / float(VIDEO_HEIGHT)
+            r = int(c_top[0] + (c_bot[0] - c_top[0]) * t)
+            g = int(c_top[1] + (c_bot[1] - c_top[1]) * t)
+            b = int(c_top[2] + (c_bot[2] - c_top[2]) * t)
+            draw.rectangle([0, y, VIDEO_WIDTH, y + 4], fill=(r, g, b, 255))
+
+        glow = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
+        gdraw = ImageDraw.Draw(glow)
+        ox = 350 if scene_idx % 2 == 0 else VIDEO_WIDTH - 350
+        oy = 260 if (scene_idx // 2) % 2 == 0 else VIDEO_HEIGHT - 260
+        gdraw.ellipse([ox - 460, oy - 460, ox + 460, oy + 460], fill=(*c_acc, 75))
+        gdraw.rectangle([140, 220, VIDEO_WIDTH - 140, VIDEO_HEIGHT - 260], outline=(255, 255, 255, 35), width=2)
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=38))
+        img = Image.alpha_composite(img, glow)
+        draw = ImageDraw.Draw(img)
+
+        bn_k = find_font(BENGALI_FONT_PATHS, 24)
+        en_k = find_font(LATIN_FONT_PATHS, 24)
+        k_label = f"{BRAND_NAME_EN}  •  সিনেমেটিক দৃশ্য ও বিশ্লেষণ"
+        kw_w = measure_mixed_text_width(draw, k_label, bn_k, en_k)
+        draw.rounded_rectangle([(VIDEO_WIDTH - kw_w) // 2 - 28, 175, (VIDEO_WIDTH + kw_w) // 2 + 28, 221], radius=22, fill=(*c_acc, 230))
+        render_mixed_text_line(draw, (VIDEO_WIDTH - kw_w) // 2, 182, k_label, bn_k, en_k, fill=(255, 255, 255, 255))
+
+        bn_f = find_font(BENGALI_FONT_PATHS, 52)
+        en_f = find_font(LATIN_FONT_PATHS, 48)
+        f_lines = wrap_text_by_pixel(draw, _shorten_card_point(focus_text, max_words=16), bn_f, en_f, VIDEO_WIDTH - 340)[:3]
+        cur_y = 310
+        for fl in f_lines:
+            fw = measure_mixed_text_width(draw, fl, bn_f, en_f)
+            render_mixed_text_line(draw, (VIDEO_WIDTH - fw) // 2, cur_y, fl, bn_f, en_f, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(15, 23, 42, 180))
+            cur_y += 74
+
+        img.convert("RGB").save(scene_png, "PNG")
+        del img, glow, draw
+        gc.collect()
+
+        _encode_lightweight_motion_clip_16x9(scene_png, scene_mp4, duration=duration)
+        if os.path.exists(scene_png):
+            os.remove(scene_png)
+        return scene_mp4 if (os.path.exists(scene_mp4) and os.path.getsize(scene_mp4) > 1024) else None
+    except Exception:
         return None
 
 
@@ -2342,7 +2418,7 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     cursor = 0.0
     for st, en, kp in raw_items:
         actual_start = max(cursor, st)
-        actual_end = max(actual_start + 0.25, en)
+        actual_end = max(actual_start + 0.30, en)
         if actual_start >= safe_voice_dur:
             break
         actual_end = min(safe_voice_dur, actual_end)
@@ -2358,41 +2434,51 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     if not timeline_slots:
         timeline_slots = [(blank_png, round(safe_voice_dur, 3))]
 
-    # Encode true RGBA stream (qtrle / png in mov) so alpha channel is preserved with zero colorkey loss
-    part_movs = []
-    for s_idx, (img_p, dur_s) in enumerate(timeline_slots):
-        part_mov = os.path.join(sub_dir, f"part_{s_idx:04d}.mov")
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-threads", "2",
-                "-loop", "1", "-i", img_p,
-                "-vf", "scale=1760:176,format=rgba",
-                "-c:v", "qtrle", "-pix_fmt", "argb",
-                "-r", "15", "-t", f"{dur_s:.3f}", part_mov,
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if os.path.exists(part_mov) and os.path.getsize(part_mov) > 256:
-            part_movs.append(part_mov)
+    # Render sequential RGBA PNG frames at 10 fps so PNG sequence preserves exact alpha with zero codec glitches
+    seq_dir = os.path.join(sub_dir, "seq")
+    os.makedirs(seq_dir, exist_ok=True)
+    sub_fps = 10
+    total_seq_frames = max(1, int(math.ceil(safe_voice_dur * sub_fps)))
+
+    slot_intervals = []
+    t_acc = 0.0
+    for img_p, d_s in timeline_slots:
+        slot_intervals.append((t_acc, t_acc + d_s, img_p))
+        t_acc += d_s
+
+    last_img_p = None
+    last_rgba = None
+    for f_i in range(total_seq_frames):
+        t_mid = (f_i + 0.5) / sub_fps
+        chosen = blank_png
+        for s0, s1, ip in slot_intervals:
+            if s0 <= t_mid <= s1:
+                chosen = ip
+                break
+        if chosen != last_img_p:
+            if last_rgba is not None:
+                last_rgba.close()
+            last_rgba = Image.open(chosen).convert("RGBA").resize((1760, 176), Image.Resampling.LANCZOS)
+            last_img_p = chosen
+        out_f = os.path.join(seq_dir, f"sub_{f_i:05d}.png")
+        last_rgba.save(out_f, "PNG")
+
+    if last_rgba is not None:
+        last_rgba.close()
 
     sub_track_mov = os.path.join(work_dir, "kinetic_track_16x9.mov")
-    if part_movs:
-        list_p = os.path.join(sub_dir, "parts_concat.txt")
-        with open(list_p, "w", encoding="utf-8") as lf:
-            for pm in part_movs:
-                lf.write(f"file '{_escape_concat_path(pm)}'\n")
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-threads", "2",
-                "-f", "concat", "-safe", "0", "-i", list_p,
-                "-c:v", "copy", "-t", f"{safe_voice_dur:.3f}", sub_track_mov,
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-threads", "2",
+            "-framerate", str(sub_fps),
+            "-i", os.path.join(seq_dir, "sub_%05d.png"),
+            "-c:v", "png", "-pix_fmt", "rgba",
+            "-t", f"{safe_voice_dur:.3f}", sub_track_mov,
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
     if not os.path.exists(sub_track_mov) or os.path.getsize(sub_track_mov) < 256:
         _create_blank_subtitle_mov(sub_track_mov, safe_voice_dur)
@@ -2576,8 +2662,8 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.14, BGM_VOICE_VOLUME) if effective_bgm_path == BGM_FILE else 1.0
-        outro_vol = max(0.24, BGM_OUTRO_VOLUME) if effective_bgm_path == BGM_FILE else 1.35
+        body_vol = max(0.22, BGM_VOICE_VOLUME) if effective_bgm_path == BGM_FILE else 1.6
+        outro_vol = max(0.32, BGM_OUTRO_VOLUME) if effective_bgm_path == BGM_FILE else 2.2
         f_parts.extend([
             f"[{bgm_idx}:a]atrim=0:{voice_dur:.2f},highpass=f=110,lowpass=f=2500,volume={body_vol:.3f},afade=t=in:st=0:d=0.7[bgm_body]",
             f"[{bgm_idx}:a]atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
@@ -2868,12 +2954,21 @@ def main():
             )
             substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
-            card_count = max(2, min(4, math.ceil(max(1, len(substantive_pts)) / 4)))
+            if not stock_clips:
+                scene_sources = substantive_pts if substantive_pts else [clean_title_for_vo]
+                for sc_i in range(min(5, len(scene_sources))):
+                    sc_clip = create_cinematic_scene_clip(
+                        clean_title_for_vo, scene_sources[sc_i], work_dir, sc_i, duration=7
+                    )
+                    if sc_clip:
+                        stock_clips.append(sc_clip)
+
+            card_count = max(2, min(5, math.ceil(max(1, len(substantive_pts)) / 3)))
             card_clips = []
             for c_idx in range(card_count):
                 pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
                 if not pts:
-                    break
+                    pts = substantive_pts[:2] if substantive_pts else [clean_title_for_vo]
                 bg_seed = stock_clips[c_idx % len(stock_clips)] if stock_clips else None
                 m_clip = create_dynamic_topic_graphic_clip(
                     clean_title_for_vo, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
@@ -2884,9 +2979,6 @@ def main():
             combined_clips = []
             s_i, c_i = 0, 0
             while s_i < len(stock_clips) or c_i < len(card_clips):
-                if s_i < len(stock_clips):
-                    combined_clips.append(stock_clips[s_i])
-                    s_i += 1
                 if s_i < len(stock_clips):
                     combined_clips.append(stock_clips[s_i])
                     s_i += 1
