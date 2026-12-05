@@ -1372,7 +1372,7 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
             width=2,
         )
 
-        badge_txt = f"www.homebdinfo.com • {BRAND_NAME}"
+        badge_txt = f"www.homebdinfo.com  |  সঠিক তথ্য, সহজ জীবন"
         bw_badge_txt = measure_mixed_text_width(draw, badge_txt, bn_badge, en_badge)
         badge_w = max(360, bw_badge_txt + 56)
         badge_h = 44
@@ -1811,6 +1811,29 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
     return points
 
 
+def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int) -> str:
+    joined = " ".join(points)
+    topic_rules = [
+        (["আইন", "ধারা", "দখল", "উদ্ধার", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি"], "আইনি ধারা ও প্রতিকারের নিয়ম"),
+        (["সময়", "সীমা", "মাস", "দিন", "তারিখ", "আবেদন", "নতুন"], "নির্ধারিত সময়সীমা ও করণীয়"),
+        (["দলিল", "খতিয়ান", "নামজারি", "পর্চা", "কাগজ", "প্রমাণ", "নথি"], "প্রয়োজনীয় কাগজপত্র ও প্রমাণ যাচাই"),
+        (["সতর্ক", "ভুল", "ঝুঁকি", "অবৈধ", "জরিমানা", "দখলদার"], "সতর্কতা ও এড়িয়ে চলার বিষয়"),
+        (["শিশু", "শীত", "স্বাস্থ্য", "যত্ন", "রোগ", "চিকিৎসা"], "নিরাপদ যত্ন ও স্বাস্থ্য পরামর্শ"),
+        (["টাকা", "খরচ", "ফি", "ব্যাংক", "আয়", "কর", "ভ্যাট"], "খরচ, ফি ও আর্থিক দিকনির্দেশনা"),
+    ]
+    for keys, sub_h in topic_rules:
+        if any(k in joined for k in keys):
+            return sub_h
+    clean_main = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(main_headline)).strip()
+    words = clean_main.split()
+    if len(words) >= 5:
+        half = len(words) // 2
+        part = " ".join(words[half:] if clip_idx % 2 == 1 else words[:half]).strip()
+        if len(part) >= 10:
+            return part
+    return f"গুরুত্বপূর্ণ দিক ও নির্দেশনা — অংশ {clip_idx + 1}"
+
+
 def create_dynamic_topic_graphic_clip(
     headline: str,
     bullet_points: List[str],
@@ -1852,7 +1875,7 @@ def create_dynamic_topic_graphic_clip(
         draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=21, fill=(15, 23, 42, 255))
         render_mixed_text_line(draw, bx0 + (badge_w - bw_t) // 2, by0 + 7, badge_label, bn_badge, en_badge, fill=(255, 255, 255, 255))
 
-        clean_head = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(headline)).strip()
+        clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
         bn_h = find_font(BENGALI_FONT_PATHS, 46)
         en_h = find_font(LATIN_FONT_PATHS, 42)
         h_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, card_x1 - card_x0 - 140)[:2]
@@ -2002,6 +2025,24 @@ def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
     return False
 
 
+def _expand_diverse_stock_queries(keywords: str, title: str, script: str) -> List[str]:
+    base_list = _derive_search_keywords(keywords, title, script)
+    extra_pool = [
+        "legal document signing desk",
+        "land map survey measurement",
+        "courthouse law books library",
+        "business consultation discussion",
+        "reading contract papers office",
+        "calm outdoor morning street",
+        "handwriting notes notebook",
+        "family home living room",
+    ]
+    for ex in extra_pool:
+        if ex not in base_list:
+            base_list.append(ex)
+    return base_list[:10]
+
+
 def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int = 6, title: str = "", script: str = "") -> List[str]:
     if max_clips <= 0:
         return []
@@ -2022,7 +2063,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         print("ℹ️ PIXABAY_API_KEY set নেই; প্যাস্টেল ব্যাকগ্রাউন্ড, ব্রাউজার স্ক্রিনশট ও ইনফোগ্রাফিক কার্ড লুপ হবে।")
         return prioritized_clips
 
-    kw_list = _derive_search_keywords(keywords, title, script)
+    kw_list = _expand_diverse_stock_queries(keywords, title, script)
     banned_tags = {
         "animal", "monkey", "baboon", "ape", "fire", "flame", "wildfire",
         "dog", "cat", "bird", "insect", "spider", "snake", "skull", "blood",
@@ -2314,7 +2355,7 @@ def build_final_long_video(
         words = cand.split()
         hook_line = " ".join(words[:10]) + ("..." if len(words) > 10 else "")
     else:
-        hook_line = f"{BRAND_NAME} এর বিশেষ নির্দেশিকা ও পরামর্শ"
+        hook_line = f"সঠিক নিয়ম ও ধাপ না জানলে বড় ঝুঁকি বা ক্ষতি হতে পারে — {BRAND_NAME}"
     hook_mp4 = os.path.join(work_dir, "hook_banner_16x9.mp4")
     create_hook_banner_clip(title, hook_line, seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
 
@@ -2353,7 +2394,7 @@ def build_final_long_video(
     f_parts = [
         f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,tpad=stop_mode=clone:stop_duration={OUTRO_DURATION:.2f}[v_base]",
         f"[v_base][2:v]overlay=W-w-36:32:enable='between(t,0,{voice_dur:.2f})'[v_wm]",
-        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:810:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
+        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:828:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
         f"[v_sub]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
         f"[v_prog][4:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
         f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}[thumb_cover]",
@@ -2648,7 +2689,7 @@ def main():
 
             print("2. Building cinematic 16:9 footage, HomeBDinfo live screenshot & substantive key-point cards...")
             stock_clips = download_relevant_stock_clips(
-                keywords, work_dir, max_clips=12, title=clean_title_for_vo, script=cleaned_vo_script
+                keywords, work_dir, max_clips=18, title=clean_title_for_vo, script=cleaned_vo_script
             )
             substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
