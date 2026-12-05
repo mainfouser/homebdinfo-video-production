@@ -1,223 +1,298 @@
-import os
-import re
-import gc
-import sys
-import json
-import math
-import time
-import random
 import asyncio
-import tempfile
+import gc
+import math
+import os
+import random
+import re
 import subprocess
+import sys
+import tempfile
+import time
 from datetime import datetime, timedelta
-from typing import List, Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
-import requests
 import gspread
+import requests
 from google.oauth2.service_account import Credentials
-import edge_tts
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+try:
+    import edge_tts
+
+    EDGE_TTS_AVAILABLE = True
+except Exception:
+    EDGE_TTS_AVAILABLE = False
 
 try:
     from playwright.sync_api import sync_playwright
+
     PLAYWRIGHT_AVAILABLE = True
 except Exception:
     PLAYWRIGHT_AVAILABLE = False
 
+
 # ---------------------------------------------------------
-# 1. ENVIRONMENT & LONG-VIDEO CONFIGURATION (16:9)
+# 1. CONFIGURATION & ENVIRONMENT
 # ---------------------------------------------------------
-GOOGLE_SERVICE_ACCOUNT_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+def _parse_int_env(name: str, default: int, min_val: Optional[int] = None, max_val: Optional[int] = None) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        val = default
+    else:
+        try:
+            val = int(float(raw))
+        except Exception:
+            val = default
+    if min_val is not None and val < min_val:
+        val = min_val
+    if max_val is not None and val > max_val:
+        val = max_val
+    return val
+
+
+def _parse_float_env(name: str, default: float, min_val: Optional[float] = None, max_val: Optional[float] = None) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        val = default
+    else:
+        try:
+            val = float(raw)
+        except Exception:
+            val = default
+    if min_val is not None and val < min_val:
+        val = min_val
+    if max_val is not None and val > max_val:
+        val = max_val
+    return val
+
+
+BRAND_NAME = "HomeBDinfo"
+BRAND_NAME_EN = "HomeBDinfo"
 SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "").strip()
+GOOGLE_SERVICE_ACCOUNT_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
 TOPIC_ID = os.environ.get("TOPIC_ID", "").strip()
-MAX_VIDEOS = int(os.environ.get("MAX_VIDEOS", "1") or "1")
-VOICE_NAME = os.environ.get("VOICE_NAME", "bn-BD-NabanitaNeural").strip()
+MAX_VIDEOS = _parse_int_env("MAX_VIDEOS", 1, min_val=1, max_val=20)
+VOICE_NAME = os.environ.get("VOICE_NAME", "bn-BD-NabanitaNeural").strip() or "bn-BD-NabanitaNeural"
+VOICE_RATE = os.environ.get("VOICE_RATE", "-8%").strip() or "-8%"
+VOICE_PITCH = os.environ.get("VOICE_PITCH", "-2Hz").strip() or "-2Hz"
+
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-
-GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
-GITHUB_REPOSITORY = (os.environ.get("GITHUB_REPOSITORY") or os.environ.get("GH_REPO") or "").strip()
-GITHUB_RUN_NUMBER = os.environ.get("GITHUB_RUN_NUMBER", "1").strip()
-
-BRAND_NAME = "হোম বিডি ইনফো"
-BRAND_NAME_EN = "HomeBDinfo"
-
-BGM_FILE = "bgm.mp3"
-LOGO_FILE = "logo.png"
-
-BGM_VOICE_VOLUME = 0.12
-BGM_OUTRO_VOLUME = 0.18
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "").strip()
+RELEASE_TAG = os.environ.get("RELEASE_TAG", "long-videos-v1").strip() or "long-videos-v1"
 
 VIDEO_WIDTH = 1920
 VIDEO_HEIGHT = 1080
 FPS = 30
-HOOK_DURATION = 5.0
-COVER_DURATION = 0.5
-OUTRO_DURATION = 5.0
+HOOK_DURATION = _parse_float_env("HOOK_DURATION", 4.5, min_val=2.0, max_val=8.0)
+COVER_DURATION = _parse_float_env("COVER_DURATION", 4.0, min_val=1.5, max_val=8.0)
+OUTRO_DURATION = _parse_float_env("OUTRO_DURATION", 6.0, min_val=3.0, max_val=12.0)
 
-OUTPUT_DIR = "output"
-WORK_DIR_ROOT = "work_long_video"
+OUTPUT_DIR = "output_long_videos"
+WORK_DIR_ROOT = "work_long_tmp"
+ASSETS_DIR = "assets"
+LOGO_FILE = os.path.join(ASSETS_DIR, "logo.png")
+BGM_FILE = os.path.join(ASSETS_DIR, "bgm_long.mp3")
+if not os.path.exists(BGM_FILE):
+    for alt_bgm in (
+        os.path.join(ASSETS_DIR, "bgm.mp3"),
+        os.path.join(ASSETS_DIR, "bgm_short.mp3"),
+        "bgm_long.mp3",
+        "bgm.mp3",
+    ):
+        if os.path.exists(alt_bgm):
+            BGM_FILE = alt_bgm
+            break
+
+BGM_VOICE_VOLUME = _parse_float_env("BGM_VOICE_VOLUME", 0.14, min_val=0.0, max_val=0.60)
+BGM_OUTRO_VOLUME = _parse_float_env("BGM_OUTRO_VOLUME", 0.24, min_val=0.0, max_val=0.80)
+
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(WORK_DIR_ROOT, exist_ok=True)
 
 BENGALI_FONT_PATHS = [
     "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansBengali-SemiBold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
     "/usr/share/fonts/opentype/noto/NotoSansBengali-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSerifBengali-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 ]
+
 LATIN_FONT_PATHS = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
 ]
 
 
-def find_font(paths: List[str], size: int) -> ImageFont.FreeTypeFont:
-    for p in paths:
+def find_font(candidates: List[str], size: int) -> ImageFont.FreeTypeFont:
+    for p in candidates:
         if os.path.exists(p):
             try:
-                return ImageFont.truetype(p, size)
+                return ImageFont.truetype(p, size=size)
             except Exception:
-                pass
-    for root, _, files in os.walk("/usr/share/fonts"):
-        for f in files:
-            if "Bengali" in f and f.endswith((".ttf", ".otf")):
-                try:
-                    return ImageFont.truetype(os.path.join(root, f), size)
-                except Exception:
-                    pass
+                continue
     return ImageFont.load_default()
 
 
 # ---------------------------------------------------------
-# 2. TELEGRAM STREAMING PLAYER & GITHUB RELEASE HELPERS
+# 2. GOOGLE SHEETS & TELEGRAM HELPERS
 # ---------------------------------------------------------
-def tg_escape(text: str) -> str:
-    return (
-        str(text or "")
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-    )
+def get_google_sheet() -> gspread.Spreadsheet:
+    if not SPREADSHEET_ID:
+        raise RuntimeError("SPREADSHEET_ID environment variable is missing or empty.")
+    if not GOOGLE_SERVICE_ACCOUNT_JSON:
+        raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON environment variable is missing or empty.")
+
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+
+    raw_json = GOOGLE_SERVICE_ACCOUNT_JSON.strip()
+    if os.path.exists(raw_json):
+        creds = Credentials.from_service_account_file(raw_json, scopes=scopes)
+    else:
+        import json
+
+        try:
+            info = json.loads(raw_json)
+        except json.JSONDecodeError:
+            import base64
+
+            decoded = base64.b64decode(raw_json).decode("utf-8")
+            info = json.loads(decoded)
+        creds = Credentials.from_service_account_info(info, scopes=scopes)
+
+    client = gspread.authorize(creds)
+    return client.open_by_key(SPREADSHEET_ID)
 
 
-def send_telegram_message(text: str, reply_markup: dict = None, disable_preview: bool = False):
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        return None
+def get_or_create_worksheet(spreadsheet: gspread.Spreadsheet, title: str, headers: List[str]):
     try:
-        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+        ws = spreadsheet.worksheet(title)
+    except gspread.WorksheetNotFound:
+        ws = spreadsheet.add_worksheet(title=title, rows=200, cols=max(16, len(headers) + 2))
+        ws.append_row(headers)
+        return ws
+
+    existing = ws.get_all_values()
+    if not existing:
+        ws.append_row(headers)
+    elif existing[0] != headers:
+        merged = list(existing[0])
+        for h in headers:
+            if h not in merged:
+                merged.append(h)
+        if merged != existing[0]:
+            end_col = gspread.utils.rowcol_to_a1(1, len(merged)).rstrip("1")
+            ws.update(f"A1:{end_col}1", [merged])
+    return ws
+
+
+def col_index_map(headers: List[str]) -> Dict[str, int]:
+    return {str(h).strip(): idx for idx, h in enumerate(headers)}
+
+
+def tg_escape(text: str) -> str:
+    s = str(text or "")
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def send_telegram_message(text: str, reply_markup: Optional[Dict] = None) -> bool:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return False
+    try:
         payload = {
             "chat_id": TELEGRAM_CHAT_ID,
-            "text": text[:4000],
+            "text": text,
             "parse_mode": "HTML",
-            "disable_web_page_preview": disable_preview,
+            "disable_web_page_preview": False,
         }
         if reply_markup:
-            payload["reply_markup"] = reply_markup
-        res = requests.post(url, json=payload, timeout=25)
-        if res.ok:
-            return res.json()
-        print(f"Telegram sendMessage warning ({res.status_code}): {res.text[:400]}")
+            import json
+
+            payload["reply_markup"] = json.dumps(reply_markup)
+        resp = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+            data=payload,
+            timeout=20,
+        )
+        return resp.ok
     except Exception as exc:
-        print(f"Telegram sendMessage error: {exc}")
-    return None
+        print(f"Warning: Telegram sendMessage failed: {exc}")
+        return False
 
 
-def upload_release_asset(mp4_path: str, thumb_path: str, topic_id: str) -> dict:
-    file_name = os.path.basename(mp4_path)
-    tag_name = f"long-{topic_id}-r{GITHUB_RUN_NUMBER}-{int(time.time())}"
-    release_title = f"{BRAND_NAME_EN} Long Video: {topic_id} (Run #{GITHUB_RUN_NUMBER})"
-
+def upload_release_asset(mp4_path: str, thumb_path: str, topic_id: str) -> Dict[str, str]:
+    info = {"release_id": "", "asset_url": "", "thumb_url": ""}
     if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
-        return {
-            "tag": tag_name,
-            "release_id": "",
-            "release_url": "",
-            "asset_url": "",
-        }
+        return info
 
     headers = {
         "Authorization": f"Bearer {GITHUB_TOKEN}",
         "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
     }
-
-    create_url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases"
-    payload = {
-        "tag_name": tag_name,
-        "name": release_title,
-        "body": f"Automated 16:9 long video release for Topic ID {topic_id} • {BRAND_NAME_EN}.",
-        "draft": False,
-        "prerelease": False,
-    }
+    base_api = f"https://api.github.com/repos/{GITHUB_REPOSITORY}"
 
     try:
-        r = requests.post(create_url, headers=headers, json=payload, timeout=30)
-        if r.status_code not in (200, 201):
-            print(f"GitHub release create warning ({r.status_code}): {r.text[:400]}")
-            return {"tag": tag_name, "release_id": "", "release_url": "", "asset_url": ""}
-
-        rel_data = r.json()
-        release_id = str(rel_data.get("id", ""))
-        release_url = str(rel_data.get("html_url", ""))
-        upload_url = str(rel_data.get("upload_url", "")).split("{")[0]
-
-        with open(mp4_path, "rb") as f:
-            up_res = requests.post(
-                f"{upload_url}?name={requests.utils.quote(file_name)}",
-                headers={"Authorization": f"Bearer {GITHUB_TOKEN}", "Content-Type": "video/mp4"},
-                data=f,
-                timeout=300,
+        rel_resp = requests.get(f"{base_api}/releases/tags/{RELEASE_TAG}", headers=headers, timeout=20)
+        if rel_resp.status_code == 404:
+            rel_resp = requests.post(
+                f"{base_api}/releases",
+                headers=headers,
+                json={
+                    "tag_name": RELEASE_TAG,
+                    "name": f"{BRAND_NAME_EN} Long Videos ({RELEASE_TAG})",
+                    "body": f"Automated 16:9 long-form video releases for {BRAND_NAME_EN}.",
+                    "draft": False,
+                    "prerelease": False,
+                },
+                timeout=20,
             )
+        rel_resp.raise_for_status()
+        rel_data = rel_resp.json()
+        release_id = str(rel_data.get("id", ""))
+        upload_url_tpl = str(rel_data.get("upload_url", "")).split("{")[0]
+        info["release_id"] = release_id
 
-        asset_url = f"https://github.com/{GITHUB_REPOSITORY}/releases/download/{tag_name}/{file_name}"
-        if up_res.status_code in (200, 201):
-            asset_url = str(up_res.json().get("browser_download_url") or asset_url)
-        else:
-            print(f"GitHub asset upload warning ({up_res.status_code}): {up_res.text[:400]}")
+        existing_assets = rel_data.get("assets", []) or []
 
-        if thumb_path and os.path.exists(thumb_path):
-            thumb_name = os.path.basename(thumb_path)
-            with open(thumb_path, "rb") as tf:
-                requests.post(
-                    f"{upload_url}?name={requests.utils.quote(thumb_name)}",
-                    headers={"Authorization": f"Bearer {GITHUB_TOKEN}", "Content-Type": "image/jpeg"},
-                    data=tf,
-                    timeout=90,
+        def _upload_one(file_path: str, asset_name: str, mime_type: str) -> str:
+            if not os.path.exists(file_path) or not upload_url_tpl:
+                return ""
+            for ea in existing_assets:
+                if ea.get("name") == asset_name and ea.get("id"):
+                    try:
+                        requests.delete(f"{base_api}/releases/assets/{ea['id']}", headers=headers, timeout=20)
+                    except Exception:
+                        pass
+            up_headers = {
+                "Authorization": f"Bearer {GITHUB_TOKEN}",
+                "Content-Type": mime_type,
+            }
+            with open(file_path, "rb") as fh:
+                u_resp = requests.post(
+                    f"{upload_url_tpl}?name={requests.utils.quote(asset_name)}",
+                    headers=up_headers,
+                    data=fh,
+                    timeout=180,
                 )
+            if u_resp.ok:
+                return str(u_resp.json().get("browser_download_url", ""))
+            return ""
 
-        return {
-            "tag": tag_name,
-            "release_id": release_id,
-            "release_url": release_url,
-            "asset_url": asset_url,
-        }
+        mp4_name = f"{topic_id}_16x9.mp4"
+        jpg_name = f"{topic_id}_16x9.jpg"
+        info["asset_url"] = _upload_one(mp4_path, mp4_name, "video/mp4")
+        info["thumb_url"] = _upload_one(thumb_path, jpg_name, "image/jpeg")
     except Exception as exc:
-        print(f"Release upload exception: {exc}")
-        return {"tag": tag_name, "release_id": "", "release_url": "", "asset_url": ""}
+        print(f"Warning: GitHub release upload skipped: {exc}")
 
-
-def _compress_for_telegram_streaming(src_mp4: str, dst_mp4: str, max_mb: float = 48.0):
-    try:
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-threads", "2", "-i", src_mp4,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
-                "-b:v", "1400k", "-maxrate", "1700k", "-bufsize", "2800k",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-                dst_mp4,
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if os.path.exists(dst_mp4) and (os.path.getsize(dst_mp4) / (1024 * 1024)) <= max_mb:
-            return dst_mp4
-    except Exception as exc:
-        print(f"Telegram stream compression warning: {exc}")
-    return src_mp4
+    return info
 
 
 def send_four_button_approval(
@@ -225,430 +300,267 @@ def send_four_button_approval(
     title: str,
     mp4_path: str,
     thumb_path: str,
-    release_info: dict,
+    release_info: Dict[str, str],
     duration_sec: float,
-    work_dir: str = "",
+    work_dir: Optional[str] = None,
 ):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
 
-    size_mb = os.path.getsize(mp4_path) / (1024 * 1024) if os.path.exists(mp4_path) else 0.0
-    mins = int(duration_sec // 60)
-    secs = int(duration_sec % 60)
-
+    dur_label = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
     asset_url = release_info.get("asset_url", "")
-    release_url = release_info.get("release_url", "")
+    stream_line = (
+        f"🎬 <b>Stream / Download:</b> <a href='{tg_escape(asset_url)}'>Watch 16:9 MP4</a>\n"
+        if asset_url
+        else ""
+    )
+    caption = (
+        f"🎥 <b>{tg_escape(BRAND_NAME_EN)} 16:9 Long Video Ready</b>\n"
+        f"• <b>Topic ID:</b> <code>{tg_escape(topic_id)}</code>\n"
+        f"• <b>Title:</b> {tg_escape(title)}\n"
+        f"• <b>Duration:</b> {tg_escape(dur_label)}\n"
+        f"{stream_line}"
+        f"Choose an action below:"
+    )
 
-    caption_lines = [
-        f"🎬 <b>নতুন ১৬:৯ লং ভিডিও তৈরি হয়েছে • {tg_escape(BRAND_NAME_EN)}</b>",
-        "",
-        f"📌 <b>Topic ID:</b> <code>{tg_escape(topic_id)}</code>",
-        f"📝 <b>Title:</b> {tg_escape(title)}",
-        f"⏱ <b>Duration:</b> {mins}m {secs}s | <b>Size:</b> {size_mb:.1f} MB",
-    ]
-    if asset_url:
-        caption_lines.append(f"📦 <b>GitHub MP4:</b> <a href='{tg_escape(asset_url)}'>Download / Direct File</a>")
-    if release_url:
-        caption_lines.append(f"🏷 <b>Release:</b> <a href='{tg_escape(release_url)}'>Open GitHub Release</a>")
-    caption_lines.append("")
-    caption_lines.append("▶️ ডাউনলোড ছাড়াই টেলিগ্রাম প্লেয়ারে ভিডিওটি প্লে করে দেখুন। প্রয়োজনে Edit Script চাপুন, অথবা নিচের অনুমোদন বাটন ব্যবহার করুন:")
-    caption = "\n".join(caption_lines)
-
-    markup = {
+    reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "✅ এখনই পাবলিশ", "callback_data": f"LONG_APPROVE_{topic_id}"},
-                {"text": "⏰ সিডিউল পাবলিশ", "callback_data": f"LONG_SCHEDULE_{topic_id}"},
+                {"text": "✅ Approve & Publish", "callback_data": f"approve|{topic_id}"},
+                {"text": "🕒 Schedule", "callback_data": f"schedule|{topic_id}"},
             ],
             [
-                {"text": "🔄 রিজেনারেট", "callback_data": f"LONG_REGEN_{topic_id}"},
-                {"text": "❌ বাতিল (ডিলিট)", "callback_data": f"LONG_REJECT_{topic_id}"},
-            ],
-            [
-                {"text": "✏️ Edit Script", "callback_data": f"LONG_EDIT_{topic_id}"},
+                {"text": "🔄 Regenerate", "callback_data": f"regen|{topic_id}"},
+                {"text": "❌ Reject", "callback_data": f"reject|{topic_id}"},
             ],
         ]
     }
 
-    send_video_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo"
-    stream_candidate = mp4_path
-
-    if os.path.exists(mp4_path) and size_mb > 49.0 and work_dir:
-        compact_mp4 = os.path.join(work_dir, f"tg_stream_{topic_id}.mp4")
-        stream_candidate = _compress_for_telegram_streaming(mp4_path, compact_mp4, max_mb=48.5)
-
-    stream_size_mb = os.path.getsize(stream_candidate) / (1024 * 1024) if os.path.exists(stream_candidate) else 999.0
-
-    if os.path.exists(stream_candidate) and stream_size_mb <= 49.5:
-        files = {"video": open(stream_candidate, "rb")}
-        if thumb_path and os.path.exists(thumb_path):
-            files["thumbnail"] = open(thumb_path, "rb")
-        try:
-            res = requests.post(
-                send_video_url,
-                data={
-                    "chat_id": TELEGRAM_CHAT_ID,
-                    "caption": caption[:1024],
-                    "parse_mode": "HTML",
-                    "width": str(VIDEO_WIDTH),
-                    "height": str(VIDEO_HEIGHT),
-                    "duration": str(int(round(duration_sec))),
-                    "supports_streaming": "true",
-                    "reply_markup": json.dumps(markup),
-                },
-                files=files,
-                timeout=300,
-            )
-            if res.ok and res.json().get("ok"):
-                print("✅ Sent streaming video player directly to Telegram.")
-                return
-            print(f"Telegram sendVideo file warning ({res.status_code}): {res.text[:400]}")
-        except Exception as exc:
-            print(f"Telegram sendVideo file upload error: {exc}")
-        finally:
-            for f_obj in files.values():
-                try:
-                    f_obj.close()
-                except Exception:
-                    pass
-
-    if asset_url:
-        try:
-            res = requests.post(
-                send_video_url,
-                json={
-                    "chat_id": TELEGRAM_CHAT_ID,
-                    "video": asset_url,
-                    "caption": caption[:1024],
-                    "parse_mode": "HTML",
-                    "width": VIDEO_WIDTH,
-                    "height": VIDEO_HEIGHT,
-                    "duration": int(round(duration_sec)),
-                    "supports_streaming": True,
-                    "reply_markup": markup,
-                },
-                timeout=120,
-            )
-            if res.ok and res.json().get("ok"):
-                print("✅ Sent streaming video via GitHub release URL to Telegram.")
-                return
-            print(f"Telegram sendVideo URL warning ({res.status_code}): {res.text[:400]}")
-        except Exception as exc:
-            print(f"Telegram sendVideo URL error: {exc}")
-
-    if thumb_path and os.path.exists(thumb_path):
-        try:
-            with open(thumb_path, "rb") as ph:
-                p_res = requests.post(
-                    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto",
-                    data={
-                        "chat_id": TELEGRAM_CHAT_ID,
-                        "caption": caption[:1024],
-                        "parse_mode": "HTML",
-                        "reply_markup": json.dumps(markup),
-                    },
-                    files={"photo": ph},
-                    timeout=90,
-                )
-                if p_res.ok and p_res.json().get("ok"):
-                    print("✅ Sent preview photo + 4 approval buttons to Telegram.")
-                    return
-        except Exception as exc:
-            print(f"Telegram sendPhoto fallback error: {exc}")
-
-    send_telegram_message(caption, reply_markup=markup, disable_preview=False)
-
-
-# ---------------------------------------------------------
-# 3. GOOGLE SHEETS HELPERS
-# ---------------------------------------------------------
-def get_google_sheet():
-    if not GOOGLE_SERVICE_ACCOUNT_JSON or not SPREADSHEET_ID:
-        raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON এবং SPREADSHEET_ID সেট করা নেই।")
-
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive",
-    ]
-    creds_dict = json.loads(GOOGLE_SERVICE_ACCOUNT_JSON)
-    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-    client = gspread.authorize(creds)
-    return client.open_by_key(SPREADSHEET_ID)
-
-
-def get_or_create_worksheet(spreadsheet, title: str, headers: list):
+    sent_video = False
+    tg_preview_mp4 = mp4_path
     try:
-        ws = spreadsheet.worksheet(title)
-    except gspread.WorksheetNotFound:
-        ws = spreadsheet.add_worksheet(title=title, rows=200, cols=max(len(headers), 12))
-        ws.append_row(headers)
-        return ws
-
-    existing_top = ws.row_values(1)
-    if not existing_top:
-        ws.append_row(headers)
-    elif len(existing_top) < len(headers):
-        for idx in range(len(existing_top), len(headers)):
-            ws.update_cell(1, idx + 1, headers[idx])
-    return ws
-
-
-def col_index_map(headers: list) -> dict:
-    return {str(h).strip(): i for i, h in enumerate(headers)}
-
-
-# ---------------------------------------------------------
-# 4. VOICEOVER, SCRIPT CLEANING & NATURAL PROSODY ENGINE
-# ---------------------------------------------------------
-META_HEADING_PREFIX_RE = re.compile(
-    r"^(?:ভিডিও\s*স্ক্রিপ্ট|স্ক্রিপ্ট|হুক|ইন্ট্রো|ইনট্রোডাকশন|ভূমিকা|মূল\s*আলোচনা|মূল\s*বিষয়|উপসংহার|শেষ\s*কথা|সিটিএ|নোট|টিপস|"
-    r"video\s*script|script|hook|intro|introduction|main\s*discussion|body|conclusion|outro|cta|note)\s*[:\-–—]+\s*",
-    flags=re.IGNORECASE,
-)
-
-META_HEADING_STANDALONE_RE = re.compile(
-    r"^(?:ভিডিও\s*স্ক্রিপ্ট|স্ক্রিপ্ট|হুক|ইন্ট্রো|ইনট্রোডাকশন|ভূমিকা|মূল\s*আলোচনা|মূল\s*বিষয়|উপসংহার|শেষ\s*কথা|সিটিএ|"
-    r"video\s*script|script|hook|intro|introduction|main\s*discussion|body|conclusion|outro|cta)\s*[:\-–—]*\s*$",
-    flags=re.IGNORECASE,
-)
-
-SALAM_FIX_PATTERNS = [
-    (
-        re.compile(
-            r" আসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)? ",
-            flags=re.IGNORECASE,
-        ),
-        "আসসালামু আলাইকুম",
-    ),
-    (
-        re.compile(
-            r" আসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)? ",
-            flags=re.IGNORECASE,
-        ),
-        "আসসালামু আলাইকুম",
-    ),
-    (
-        re.compile(
-            r" আসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)? ",
-            flags=re.IGNORECASE,
-        ),
-        "আসসালামু আলাইকুম",
-    ),
-    (
-        re.compile(
-            r" আসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু ",
-            flags=re.IGNORECASE,
-        ),
-        "আসসালামু আলাইকুম",
-    ),
-]
-
-
-def normalize_salam_and_headings(text: str) -> str:
-    t = str(text or "")
-    for pat, repl in SALAM_FIX_PATTERNS:
-        t = pat.sub(repl, t)
-
-    cleaned_lines = []
-    for raw_line in t.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        stripped_prefix = re.sub(r"^(?:[\*\-•▸►]+|\d+[\.\)\:])\s*", "", line).strip()
-        if META_HEADING_STANDALONE_RE.match(stripped_prefix):
-            continue
-        stripped_prefix = META_HEADING_PREFIX_RE.sub("", stripped_prefix).strip()
-        stripped_prefix = re.sub(
-            r"(?:(?<=^)|(?<=[।!?\.:\s]))(?:ভিডিও\s*স্ক্রিপ্ট|হুক|ইন্ট্রো|ভূমিকা|মূল\s*আলোচনা|উপসংহার|video\s*script|hook|intro|introduction|main\s*discussion|conclusion|outro)\s*[:\-–—]\s*",
-            "",
-            stripped_prefix,
-            flags=re.IGNORECASE,
-        ).strip()
-        if stripped_prefix:
-            cleaned_lines.append(stripped_prefix)
-
-    joined = " ".join(cleaned_lines)
-    for pat, repl in SALAM_FIX_PATTERNS:
-        joined = pat.sub(repl, joined)
-    return re.sub(r"\s+", " ", joined).strip()
-
-
-def _spell_domain_for_tts(domain_str: str) -> str:
-    parts = [p.strip() for p in domain_str.strip().split(".") if p.strip()]
-    if not parts:
-        return BRAND_NAME
-    spoken = []
-    for part in parts:
-        low = part.lower()
-        if low in ("www", "http", "https"):
-            continue
-        elif low == "gov":
-            spoken.append("গভ")
-        elif low == "bd":
-            spoken.append("বিডি")
-        elif low == "com":
-            spoken.append("কম")
-        elif low == "org":
-            spoken.append("ওআরজি")
-        elif re.fullmatch(r"[a-z]{1,4}", low):
-            spoken.append(" ".join(list(low)))
-        else:
-            spoken.append(part)
-    return " ডট ".join(spoken) if spoken else BRAND_NAME
-
-
-def strip_visual_stage_directions(text: str) -> str:
-    t = str(text or "").strip()
-    t = re.sub(r"\[[^\]]*\]|\([^\)]*\)|\{[^\}]*\}", " ", t)
-    cleaned_lines = []
-    for ln in t.splitlines():
-        s = ln.strip()
-        if not s:
-            continue
-        if re.match(
-            r"^(?:দৃশ্য|সিন|ভিডিও\s*দৃশ্য|ক্যামেরা|শট|ভিজ্যুয়াল|গ্রাফিক|ব্যাকগ্রাউন্ড|scene|shot|visual|b-?roll|cut\s*to)\s*[:\-–—]?",
-            s,
-            flags=re.IGNORECASE,
-        ):
-            after = re.sub(
-                r"^(?:দৃশ্য|সিন|ভিডিও\s*দৃশ্য|ক্যামেরা|শট|ভিজ্যুয়াল|গ্রাফিক|ব্যাকগ্রাউন্ড|scene|shot|visual|b-?roll|cut\s*to)\s*[:\-–—]?\s*\d*\s*[:\-–—]?\s*",
-                "",
-                s,
-                flags=re.IGNORECASE,
-            ).strip()
-            if not after or len(after.split()) <= 6:
-                continue
-            s = after
-        cleaned_lines.append(s)
-
-    normalized = normalize_salam_and_headings("\n".join(cleaned_lines))
-    return normalized.strip()
-
-
-def clean_voiceover_script(text: str) -> str:
-    t = strip_visual_stage_directions(text)
-    t = re.sub(r"হোন\s*বিডি\s*ইনফো(?:\s*ডট\s*কম)?", BRAND_NAME, t, flags=re.IGNORECASE)
-    t = re.sub(r"সঠিক\s*জ্ঞানী", "সঠিক জ্ঞান", t)
-    t = re.sub(r"```[\s\S]*?```", " ", t)
-    t = re.sub(
-        r"(?:হোম\s*বিডি\s*ইনফো\s*(?:ডট\s*কম)?|HomeBDinfo|HomeBDInfo)\s*\(?homebdinfo\.com\)?",
-        BRAND_NAME,
-        t,
-        flags=re.IGNORECASE,
-    )
-    t = re.sub(r"https?://(?:www\.)?homebdinfo\.com\S*", BRAND_NAME, t, flags=re.IGNORECASE)
-    t = re.sub(r"(?:www\.)?homebdinfo\.com", BRAND_NAME, t, flags=re.IGNORECASE)
-
-    t = re.sub(
-        r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]+",
-        lambda m: _spell_domain_for_tts(re.sub(r"^https?://", "", m.group(0)).split("/")[0]),
-        t,
-    )
-    t = re.sub(
-        r"\b(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)\b",
-        lambda m: _spell_domain_for_tts(m.group(0)),
-        t,
-        flags=re.IGNORECASE,
-    )
-    t = re.sub(r"[🌀-🫿☀-➿︀-️‍*_~`#|\^=+<>/]", " ", t)
-    t = re.sub(r"\s*[—–-]\s*", ", ", t)
-    t = normalize_salam_and_headings(t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t or f"{BRAND_NAME} এর বিশেষ আলোচনায় আপনাকে স্বাগতম।"
-
-
-def split_clauses_for_tts(script: str) -> List[Dict]:
-    raw_sentences = [p.strip() for p in re.split(r"(?<=[।!?\.])\s+", script) if p.strip()]
-    if not raw_sentences:
-        raw_sentences = [script]
-
-    clauses = []
-    total_s = len(raw_sentences)
-    for s_idx, sent in enumerate(raw_sentences):
-        if len(sent) > 135:
-            sub_parts = [sp.strip() for sp in re.split(r"(?<=[,;:])\s+", sent) if sp.strip()]
-        else:
-            sub_parts = [sent]
-
-        if not sub_parts:
-            sub_parts = [sent]
-
-        merged = []
-        for sp in sub_parts:
-            if not merged:
-                merged.append(sp)
-            elif len(merged[-1]) + len(sp) + 1 <= 145 and (len(sp) < 36 or len(merged[-1]) < 36):
-                merged[-1] = f"{merged[-1]} {sp}".strip()
-            else:
-                merged.append(sp)
-
-        for c_idx, clause_txt in enumerate(merged):
-            clauses.append(
-                {
-                    "text": clause_txt,
-                    "sent_idx": s_idx,
-                    "total_sents": total_s,
-                    "is_hook": (s_idx == 0 and c_idx == 0),
-                    "is_sentence_end": (c_idx == len(merged) - 1),
-                }
+        file_mb = os.path.getsize(mp4_path) / (1024 * 1024) if os.path.exists(mp4_path) else 999.0
+        if file_mb > 46.0 and work_dir:
+            comp_mp4 = os.path.join(work_dir, f"tg_preview_{topic_id}.mp4")
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-threads", "2", "-i", mp4_path,
+                    "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                    "-b:v", "1400k", "-maxrate", "1700k", "-bufsize", "2800k",
+                    "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+                    comp_mp4,
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
-    return clauses
+            if os.path.exists(comp_mp4) and (os.path.getsize(comp_mp4) / (1024 * 1024)) <= 48.0:
+                tg_preview_mp4 = comp_mp4
+                file_mb = os.path.getsize(tg_preview_mp4) / (1024 * 1024)
+
+        if os.path.exists(tg_preview_mp4) and file_mb <= 48.0:
+            import json
+
+            with open(tg_preview_mp4, "rb") as vfh:
+                files_dict = {"video": (f"{topic_id}_16x9.mp4", vfh, "video/mp4")}
+                if os.path.exists(thumb_path):
+                    tfh = open(thumb_path, "rb")
+                    files_dict["thumbnail"] = (f"{topic_id}_16x9.jpg", tfh, "image/jpeg")
+                else:
+                    tfh = None
+                try:
+                    resp = requests.post(
+                        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
+                        data={
+                            "chat_id": TELEGRAM_CHAT_ID,
+                            "caption": caption,
+                            "parse_mode": "HTML",
+                            "supports_streaming": "true",
+                            "width": str(VIDEO_WIDTH),
+                            "height": str(VIDEO_HEIGHT),
+                            "reply_markup": json.dumps(reply_markup),
+                        },
+                        files=files_dict,
+                        timeout=240,
+                    )
+                    sent_video = resp.ok
+                finally:
+                    if tfh is not None:
+                        tfh.close()
+    except Exception as exc:
+        print(f"Warning: Telegram sendVideo skipped: {exc}")
+
+    if not sent_video:
+        if os.path.exists(thumb_path):
+            try:
+                import json
+
+                with open(thumb_path, "rb") as ifh:
+                    p_resp = requests.post(
+                        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto",
+                        data={
+                            "chat_id": TELEGRAM_CHAT_ID,
+                            "caption": caption,
+                            "parse_mode": "HTML",
+                            "reply_markup": json.dumps(reply_markup),
+                        },
+                        files={"photo": (f"{topic_id}_16x9.jpg", ifh, "image/jpeg")},
+                        timeout=60,
+                    )
+                    if p_resp.ok:
+                        return
+            except Exception:
+                pass
+        send_telegram_message(caption, reply_markup=reply_markup)
 
 
-def _has_important_number_or_date(text: str) -> bool:
-    if re.search(r"(?:\d+|[০-৯]+)", text):
-        return True
-    date_or_time_words = [
-        "তারিখ", "সাল", "মাস", "দিন", "বছর", "সময়সীমা", "শেষ তারিখ", "আগামী",
-        "জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই",
-        "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর",
-        "টাকা", "শতাংশ", "ধাপ", "কার্যদিবস", "ঘণ্টা", "মিনিট",
-    ]
-    return any(w in text for w in date_or_time_words)
+# ---------------------------------------------------------
+# 3. SCRIPT CLEANING, PROSODY & VOICEOVER ENGINE
+# ---------------------------------------------------------
+def strip_visual_stage_directions(text: str) -> str:
+    s = str(text or "")
+    s = re.sub(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}", " ", s)
+    s = re.sub(
+        r"(?:^|[\s।,;:—–\-])(?:scene|shot|cut to|b-roll|visual|screen|overlay|camera|zoom|pan|transition|sfx|bgm|music|voiceover|vo|narrator|intro|outro|hook|cta)\s*[:\-]\s*[^।\n.!?;]*",
+        " ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"[*`~_]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def clean_voiceover_script(script: str) -> str:
+    s = strip_visual_stage_directions(script)
+    s = re.sub(r"https?://\S+|www\.\S+", " ", s)
+    s = re.sub(r"#\w+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def split_clauses_for_tts(text: str) -> List[Dict]:
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return []
+
+    raw_parts = re.split(r"(?<=[।.!?؟])\s+|(?<=[,;:—–])\s+", s)
+    clauses: List[Dict] = []
+    for idx, part in enumerate(raw_parts):
+        p = part.strip()
+        if not p:
+            continue
+        if len(p) > 155:
+            sub_words = p.split()
+            buf = []
+            for w in sub_words:
+                test = " ".join(buf + [w])
+                if buf and len(test) > 140:
+                    clauses.append({"text": " ".join(buf), "is_hook": (idx == 0 and len(clauses) == 0)})
+                    buf = [w]
+                else:
+                    buf.append(w)
+            if buf:
+                clauses.append({"text": " ".join(buf), "is_hook": (idx == 0 and len(clauses) == 0)})
+        else:
+            clauses.append({"text": p, "is_hook": (idx == 0 and len(clauses) == 0)})
+
+    merged: List[Dict] = []
+    for cl in clauses:
+        if merged and len(cl["text"]) <= 10 and len(merged[-1]["text"]) < 110:
+            merged[-1]["text"] = f"{merged[-1]['text']} {cl['text']}".strip()
+        else:
+            merged.append(cl)
+    return merged
+
+
+def _parse_offset_pct(raw_val: str, default_val: int) -> int:
+    m = re.search(r"([+-]?\d+)\s*%", str(raw_val or ""))
+    if m:
+        try:
+            return int(m.group(1))
+        except Exception:
+            pass
+    return default_val
+
+
+def _parse_offset_hz(raw_val: str, default_val: int) -> int:
+    m = re.search(r"([+-]?\d+)\s*hz", str(raw_val or ""), flags=re.IGNORECASE)
+    if m:
+        try:
+            return int(m.group(1))
+        except Exception:
+            pass
+    return default_val
 
 
 def get_natural_human_prosody(clause_info: Dict) -> Tuple[str, str, float]:
-    txt = clause_info["text"]
-    s_idx = clause_info["sent_idx"]
-    total_s = clause_info["total_sents"]
-    is_end = clause_info["is_sentence_end"]
-    has_num_date = _has_important_number_or_date(txt)
+    txt = str(clause_info.get("text", "")).strip()
+    is_hook = bool(clause_info.get("is_hook", False))
 
-    pause = 0.30 if is_end else 0.12
-    if has_num_date:
-        pause += 0.14 if is_end else 0.08
+    base_rate = _parse_offset_pct(VOICE_RATE, -8)
+    base_pitch = _parse_offset_hz(VOICE_PITCH, -2)
 
-    if s_idx == 0 and not is_end:
-        return "+0%", "+0Hz", max(0.14, pause)
-    if "?" in txt or any(w in txt for w in ["কীভাবে", "কেন", "কী", "কত", "কখন"]):
-        return "+0%", "+1Hz", pause + 0.04
-    if s_idx >= max(1, total_s - 1) and is_end:
-        return "-1%", "-1Hz", max(0.38, pause + 0.04)
+    rate_delta = 0
+    pitch_delta = 0
+    pause_sec = 0.24
 
-    if has_num_date:
-        return "-1%", "+0Hz", min(0.55, pause)
+    if is_hook:
+        rate_delta += 2
+        pitch_delta += 2
+        pause_sec = 0.34
+    elif txt.endswith("?") or txt.endswith("؟"):
+        rate_delta -= 2
+        pitch_delta += 3
+        pause_sec = 0.32
+    elif txt.endswith("!"):
+        rate_delta += 2
+        pitch_delta += 2
+        pause_sec = 0.30
+    elif txt.endswith(("।", ".")):
+        rate_delta -= 2
+        pitch_delta -= 1
+        pause_sec = 0.30
+    elif txt.endswith((",", "،", ";", ":", "—", "–", "-")):
+        rate_delta -= 1
+        pitch_delta += 0
+        pause_sec = 0.16
 
-    if is_end:
-        return "+0%", "+0Hz", pause
-    return "+0%", "+0Hz", 0.11
+    if len(txt) > 105:
+        rate_delta -= 2
+
+    final_rate = max(-35, min(25, base_rate + rate_delta))
+    final_pitch = max(-25, min(25, base_pitch + pitch_delta))
+
+    rate_str = f"{final_rate:+d}%"
+    pitch_str = f"{final_pitch:+d}Hz"
+    return rate_str, pitch_str, pause_sec
 
 
-async def _synthesize_phrase(text: str, out_path: str, rate: str, pitch: str, voice: str = VOICE_NAME):
-    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
-    await comm.save(out_path)
+async def _synthesize_phrase(text: str, out_mp3: str, rate: str, pitch: str, voice: str = VOICE_NAME):
+    if not EDGE_TTS_AVAILABLE:
+        raise RuntimeError("edge_tts is not available")
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+    await communicate.save(out_mp3)
 
 
-def split_kinetic_chunks(sentence: str, max_chars: int = 54) -> List[str]:
-    words = sentence.split()
-    chunks, cur, cur_len = [], [], 0
+def split_kinetic_chunks(text: str, max_chars: int = 54) -> List[str]:
+    words = str(text or "").split()
+    if not words:
+        return []
+    chunks = []
+    cur = []
+    cur_len = 0
     for w in words:
-        if cur and cur_len + len(w) + 1 > max_chars:
+        add_len = len(w) + (1 if cur else 0)
+        if cur and (cur_len + add_len > max_chars or len(cur) >= 7):
             chunks.append(" ".join(cur))
             cur = [w]
             cur_len = len(w)
         else:
             cur.append(w)
-            cur_len += len(w) + (1 if cur_len > 0 else 0)
+            cur_len += add_len
     if cur:
         chunks.append(" ".join(cur))
     if len(chunks) >= 2 and len(chunks[-1]) <= 6:
@@ -698,7 +610,7 @@ def _concat_wav_files_via_list(wav_files: List[str], out_wav: str, work_dir: str
     list_txt = os.path.join(work_dir, f"concat_list_{int(time.time()*1000)%100000}.txt")
     with open(list_txt, "w", encoding="utf-8") as lf:
         for nf in normalized_files:
-            abs_nf = os.path.abspath(nf).replace("\\", "/")
+            abs_nf = os.path.abspath(nf).replace("\\", "/").replace("'", "'\\''")
             lf.write(f"file '{abs_nf}'\n")
 
     subprocess.run(
@@ -852,7 +764,7 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
 
 
 # ---------------------------------------------------------
-# 5. TYPOGRAPHY, WATERMARK, HOOK, THUMBNAIL & OUTRO (1920x1080)
+# 4. TYPOGRAPHY, WATERMARK, HOOK, THUMBNAIL & OUTRO (1920x1080)
 # ---------------------------------------------------------
 MIXED_TOKEN_PATTERN = re.compile(
     r"[A-Za-z0-9]+(?:[-–—./:][A-Za-z0-9]+)*|[@|•]+|[^A-Za-z0-9@|•]+"
@@ -1174,6 +1086,11 @@ def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
         )
 
     img.save(out_path, "PNG")
+
+
+def _smooth_ease_out(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return 1.0 - ((1.0 - x) ** 3)
 
 
 def create_hook_banner_clip(
@@ -1517,11 +1434,6 @@ def create_thumbnail_jpg(
     gc.collect()
 
 
-def _smooth_ease_out(x: float) -> float:
-    x = max(0.0, min(1.0, x))
-    return 1.0 - ((1.0 - x) ** 3)
-
-
 def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUTRO_DURATION):
     frames_dir = os.path.join(work_dir, "outro_frames")
     os.makedirs(frames_dir, exist_ok=True)
@@ -1565,7 +1477,7 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
             width=2,
         )
 
-        badge_txt = f"www.homebdinfo.com  |  সঠিক তথ্য, সহজ জীবন"
+        badge_txt = "www.homebdinfo.com  |  সঠিক তথ্য, সহজ জীবন"
         bw_badge_txt = measure_mixed_text_width(draw, badge_txt, bn_badge, en_badge)
         badge_w = max(360, bw_badge_txt + 56)
         badge_h = 44
@@ -1634,7 +1546,7 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
 
 
 # ---------------------------------------------------------
-# 6. HOMEBDINFO LIVE AD-FREE SCREENSHOT, STOCK & KEY-POINT CARDS
+# 5. MULTI-TOPIC / MULTI-DOMAIN COVERAGE, SCREENSHOT & CARDS
 # ---------------------------------------------------------
 def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: int = 9):
     safe_dur = max(1, int(duration))
@@ -1686,7 +1598,7 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
     total_frames = max(1, safe_dur * FPS)
     try:
         with Image.open(tall_framed_png) as im:
-            iw, ih = im.size
+            _, ih = im.size
         if ih <= VIDEO_HEIGHT + 20:
             _encode_lightweight_motion_clip_16x9(tall_framed_png, out_mp4, duration=safe_dur)
             return
@@ -1714,7 +1626,7 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
     _encode_lightweight_motion_clip_16x9(tall_framed_png, out_mp4, duration=safe_dur)
 
 
-def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: str = "") -> Optional[Dict]:
+def _find_matching_homebdinfo_articles(title: str, keywords: str = "", script: str = "", max_articles: int = 2) -> List[Dict]:
     feed_url = "https://www.homebdinfo.com/feeds/posts/default?alt=json&max-results=50"
     try:
         resp = requests.get(feed_url, timeout=20)
@@ -1722,17 +1634,15 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
         data = resp.json()
         entries = data.get("feed", {}).get("entry", []) or []
         if not entries:
-            return None
+            return []
 
         query_terms = set()
-        for src in (title, keywords, script[:400]):
-            for tok in re.findall(r"[ঀ-৿]{2,}|[A-Za-z0-9]{3,}", str(src or "").lower()):
+        for src in (title, keywords, script[:800]):
+            for tok in re.findall(r"[\u0980-\u09ff]{2,}|[A-Za-z0-9]{3,}", str(src or "").lower()):
                 if tok not in {"homebdinfo", "www", "com", "https", "http", "ভিডিও", "গাইড", "নিয়ম"}:
                     query_terms.add(tok)
 
-        best_entry = None
-        best_score = -1
-
+        scored_entries: List[Dict] = []
         for entry in entries:
             e_title = str(entry.get("title", {}).get("$t", "") or "").strip()
             e_content = str(entry.get("content", {}).get("$t", "") or entry.get("summary", {}).get("$t", "") or "")
@@ -1755,15 +1665,14 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
                 elif qt in e_plain:
                     score += 2
 
-            if score > best_score:
-                best_score = score
-                best_entry = {"title": e_title, "url": e_url, "score": score}
+            if score > 0:
+                scored_entries.append({"title": e_title, "url": e_url, "score": score})
 
-        if best_entry and best_entry["score"] > 0:
-            return best_entry
+        scored_entries.sort(key=lambda x: x["score"], reverse=True)
+        return scored_entries[:max_articles]
     except Exception as exc:
         print(f"Warning: HomeBDinfo feed lookup error: {exc}")
-    return None
+    return []
 
 
 def _wrap_page_in_modern_browser_frame(
@@ -1847,67 +1756,61 @@ def _wrap_page_in_modern_browser_frame(
     canvas.close()
 
 
-def capture_homebdinfo_adfree_screenshot_clip(
+def capture_homebdinfo_adfree_screenshot_clips(
     title: str,
     keywords: str,
     script: str,
     work_dir: str,
-    duration: int = 10,
-) -> Optional[str]:
+    duration: int = 8,
+    max_clips: int = 2,
+) -> List[str]:
     if not PLAYWRIGHT_AVAILABLE:
         print("ℹ️ Playwright not installed; skipping live HomeBDinfo screenshot.")
-        return None
+        return []
 
-    article = _find_matching_homebdinfo_article(title=title, keywords=keywords, script=script)
-    if not article or not article.get("url"):
+    articles = _find_matching_homebdinfo_articles(
+        title=title, keywords=keywords, script=script, max_articles=max_clips
+    )
+    if not articles:
         print("ℹ️ No matching HomeBDinfo article found in feed.")
-        return None
+        return []
 
-    target_url = article["url"]
-    article_title = article.get("title", BRAND_NAME_EN)
-    print(f"🌐 Capturing ad-free HomeBDinfo article: {target_url}")
-
-    raw_png = os.path.join(work_dir, "homebdinfo_raw_shot.png")
-    framed_png = os.path.join(work_dir, "homebdinfo_browser_frame.png")
-    out_clip = os.path.join(work_dir, "homebdinfo_live_clip_16x9.mp4")
-
-    cleanup_js = """
-    () => {
+    cleanup_js = """() => {
         const selectors = [
-            'ins.adsbygoogle',
-            '.adsbygoogle',
-            'iframe[id^="google_ads"]',
-            'iframe[src*="googlesyndication"]',
-            'iframe[src*="doubleclick"]',
-            'iframe[src*="adservice"]',
-            '.widget.HTML',
-            '.HTML .widget-content',
-            'aside',
-            '.sidebar',
-            '#sidebar',
-            '.sidebar-wrapper',
-            'footer',
-            '#footer',
-            '.footer',
-            '.footer-wrapper',
-            '.cookie-consent',
-            '.popup',
-            '.modal',
-            '[class*="popup"]',
-            '[class*="modal"]',
-            '[id*="popup"]',
-            '[id*="ad-"]',
-            '[class*="ad-banner"]',
-            '[class*="adsense"]'
+            "ins.adsbygoogle",
+            ".adsbygoogle",
+            "iframe[id^='google_ads']",
+            "iframe[src*='googlesyndication']",
+            "iframe[src*='doubleclick']",
+            "iframe[src*='adservice']",
+            ".widget.HTML",
+            ".HTML .widget-content",
+            "aside",
+            ".sidebar",
+            "#sidebar",
+            ".sidebar-wrapper",
+            "footer",
+            "#footer",
+            ".footer",
+            ".footer-wrapper",
+            ".cookie-consent",
+            ".popup",
+            ".modal",
+            "[class*='popup']",
+            "[class*='modal']",
+            "[id*='popup']",
+            "[id*='ad-']",
+            "[class*='ad-banner']",
+            "[class*='adsense']"
         ];
         selectors.forEach(sel => {
             document.querySelectorAll(sel).forEach(el => {
                 try { el.remove(); } catch (e) {}
             });
         });
-        const style = document.createElement('style');
+        const style = document.createElement("style");
         style.innerHTML = `
-            ins.adsbygoogle, iframe[id^="google_ads"], .widget.HTML, aside, .sidebar, footer, #footer, .popup, .modal {
+            ins.adsbygoogle, iframe[id^='google_ads'], .widget.HTML, aside, .sidebar, footer, #footer, .popup, .modal {
                 display: none !important;
                 visibility: hidden !important;
                 opacity: 0 !important;
@@ -1923,48 +1826,57 @@ def capture_homebdinfo_adfree_screenshot_clip(
             }
         `;
         document.head.appendChild(style);
-    }
-    """
+    }"""
 
+    produced_clips: List[str] = []
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
             context = browser.new_context(viewport={"width": 1440, "height": 960}, ignore_https_errors=True)
-            page = context.new_page()
-            page.set_default_timeout(25000)
-            page.goto(target_url, wait_until="domcontentloaded")
-            page.wait_for_timeout(1500)
-            page.evaluate(cleanup_js)
-            page.wait_for_timeout(500)
-            page.screenshot(path=raw_png, full_page=True)
+            for idx_art, article in enumerate(articles):
+                target_url = article["url"]
+                article_title = article.get("title", BRAND_NAME_EN)
+                print(f"🌐 Capturing ad-free HomeBDinfo article ({idx_art + 1}): {target_url}")
+
+                raw_png = os.path.join(work_dir, f"homebdinfo_raw_{idx_art}.png")
+                framed_png = os.path.join(work_dir, f"homebdinfo_frame_{idx_art}.png")
+                out_clip = os.path.join(work_dir, f"homebdinfo_live_{idx_art}_16x9.mp4")
+
+                try:
+                    page = context.new_page()
+                    page.set_default_timeout(25000)
+                    page.goto(target_url, wait_until="domcontentloaded")
+                    page.wait_for_timeout(1500)
+                    page.evaluate(cleanup_js)
+                    page.wait_for_timeout(500)
+                    page.screenshot(path=raw_png, full_page=True)
+                    page.close()
+
+                    if os.path.exists(raw_png) and os.path.getsize(raw_png) >= 1024:
+                        _wrap_page_in_modern_browser_frame(raw_png, target_url, article_title, framed_png)
+                        if os.path.exists(raw_png):
+                            os.remove(raw_png)
+
+                        if os.path.exists(framed_png) and os.path.getsize(framed_png) >= 1024:
+                            _encode_smooth_scroll_browser_clip(framed_png, out_clip, duration=duration)
+                            if os.path.exists(framed_png):
+                                os.remove(framed_png)
+
+                            if os.path.exists(out_clip) and os.path.getsize(out_clip) > 1024:
+                                produced_clips.append(out_clip)
+                except Exception as art_exc:
+                    print(f"Warning: screenshot error for {target_url}: {art_exc}")
+                    for tmp_p in (raw_png, framed_png):
+                        if os.path.exists(tmp_p):
+                            try:
+                                os.remove(tmp_p)
+                            except Exception:
+                                pass
             browser.close()
-
-        if not os.path.exists(raw_png) or os.path.getsize(raw_png) < 1024:
-            return None
-
-        _wrap_page_in_modern_browser_frame(raw_png, target_url, article_title, framed_png)
-        if os.path.exists(raw_png):
-            os.remove(raw_png)
-
-        if not os.path.exists(framed_png) or os.path.getsize(framed_png) < 1024:
-            return None
-
-        _encode_smooth_scroll_browser_clip(framed_png, out_clip, duration=duration)
-        if os.path.exists(framed_png):
-            os.remove(framed_png)
-
-        if os.path.exists(out_clip) and os.path.getsize(out_clip) > 1024:
-            print("✅ Created ad-free HomeBDinfo live browser clip.")
-            return out_clip
     except Exception as exc:
         print(f"Warning: HomeBDinfo live screenshot failed: {exc}")
-        for tmp_p in (raw_png, framed_png):
-            if os.path.exists(tmp_p):
-                try:
-                    os.remove(tmp_p)
-                except Exception:
-                    pass
-    return None
+
+    return produced_clips
 
 
 def _is_intro_or_salam_only(text: str) -> bool:
@@ -1981,7 +1893,7 @@ def _is_intro_or_salam_only(text: str) -> bool:
     return False
 
 
-def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
+def _extract_substantive_points(script: str, max_points: int = 36) -> List[str]:
     cleaned = clean_voiceover_script(script)
     clauses = [c["text"].strip() for c in split_clauses_for_tts(cleaned) if c.get("text", "").strip()]
 
@@ -1991,7 +1903,7 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
     for cl in clauses:
         if _is_intro_or_salam_only(cl):
             continue
-        norm_key = re.sub(r"[^\wঀ-৿]+", "", cl.lower())
+        norm_key = re.sub(r"[^\w\u0980-\u09ff]+", "", cl.lower())
         if not norm_key or norm_key in seen_norm:
             continue
         seen_norm.add(norm_key)
@@ -2002,14 +1914,23 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
     return points
 
 
-def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int) -> str:
-    for pt in points:
-        cleaned_pt = strip_visual_stage_directions(pt)
+def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int, used_subheads: Optional[set] = None) -> str:
+    """Multi-topic unique subheadline generator across points and main headline segments."""
+    if used_subheads is None:
+        used_subheads = set()
+
+    for idx_p, pt in enumerate(points):
+        rot_pt = points[(idx_p + clip_idx) % len(points)]
+        cleaned_pt = strip_visual_stage_directions(rot_pt)
         if len(cleaned_pt) >= 12 and not _is_intro_or_salam_only(cleaned_pt):
             words = cleaned_pt.split()
-            if len(words) <= 8:
-                return cleaned_pt.rstrip("।,;:—–-")
-            return " ".join(words[:7]).rstrip("।,;:—–-") + "..."
+            cand = " ".join(words[:7]).rstrip("।,;:—–-") if len(words) > 7 else cleaned_pt.rstrip("।,;:—–-")
+            if len(words) > 7:
+                cand = f"{cand}..."
+            norm_c = re.sub(r"[^\w\u0980-\u09ff]+", "", cand.lower())
+            if norm_c and norm_c not in used_subheads:
+                used_subheads.add(norm_c)
+                return cand
 
     clean_main = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(main_headline)).strip()
     words = clean_main.split()
@@ -2017,9 +1938,15 @@ def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int
         half = len(words) // 2
         part = " ".join(words[half:] if clip_idx % 2 == 1 else words[:half]).strip()
         if len(part) >= 8:
-            return f"গুরুত্বপূর্ণ বিষয়: {part}"
-            
-    return f"জরুরি ও গুরুত্বপূর্ণ নির্দেশিকা — পর্ব {clip_idx + 1}"
+            cand = f"গুরুত্বপূর্ণ বিষয়: {part} (পর্ব {clip_idx + 1})"
+            norm_c = re.sub(r"[^\w\u0980-\u09ff]+", "", cand.lower())
+            if norm_c and norm_c not in used_subheads:
+                used_subheads.add(norm_c)
+                return cand
+
+    fallback_cand = f"জরুরি ও গুরুত্বপূর্ণ নির্দেশিকা — পর্ব {clip_idx + 1}"
+    used_subheads.add(re.sub(r"[^\w\u0980-\u09ff]+", "", fallback_cand.lower()))
+    return fallback_cand
 
 
 def _shorten_card_point(point_text: str, max_words: int = 12) -> str:
@@ -2039,6 +1966,8 @@ def create_dynamic_topic_graphic_clip(
     clip_idx: int,
     duration: int = 8,
     bg_footage_clip: Optional[str] = None,
+    used_subheads: Optional[set] = None,
+    used_bullet_keys: Optional[set] = None,
 ) -> Optional[str]:
     try:
         card_png = os.path.join(work_dir, f"motion_card_16x9_{clip_idx}.png")
@@ -2062,7 +1991,7 @@ def create_dynamic_topic_graphic_clip(
             width=2,
         )
 
-        clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
+        clean_head = _build_card_subheadline(headline, bullet_points, clip_idx, used_subheads=used_subheads)
         bn_h = find_font(BENGALI_FONT_PATHS, 50)
         en_h = find_font(LATIN_FONT_PATHS, 46)
         h_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, card_x1 - card_x0 - 140)[:1]
@@ -2079,18 +2008,25 @@ def create_dynamic_topic_graphic_clip(
         bn_pt = find_font(BENGALI_FONT_PATHS, 36)
         en_pt = find_font(LATIN_FONT_PATHS, 34)
         valid_pts = []
-        seen_pt = set()
+        seen_local = set()
         for p in bullet_points:
             sp = _shorten_card_point(p, max_words=11)
             if _is_intro_or_salam_only(sp):
                 continue
-            pkey = re.sub(r"[^\wঀ-৿]+", "", sp.lower())
-            if not pkey or pkey in seen_pt:
+            pkey = re.sub(r"[^\w\u0980-\u09ff]+", "", sp.lower())
+            if not pkey or pkey in seen_local:
                 continue
-            seen_pt.add(pkey)
+            if used_bullet_keys is not None and pkey in used_bullet_keys and len(valid_pts) < 1:
+                continue
+            seen_local.add(pkey)
+            if used_bullet_keys is not None:
+                used_bullet_keys.add(pkey)
             valid_pts.append(sp)
             if len(valid_pts) >= 2:
                 break
+
+        if not valid_pts:
+            valid_pts = [f"{_shorten_card_point(headline, max_words=8)} — মূল পয়েন্ট #{clip_idx + 1}"]
 
         for pt in valid_pts:
             if cur_y > card_y1 - 80:
@@ -2132,6 +2068,8 @@ def create_cinematic_scene_clip(
             ((17, 24, 39), (30, 58, 138), (59, 130, 246)),
             ((24, 24, 27), (120, 53, 15), (245, 158, 11)),
             ((15, 23, 42), (88, 28, 135), (168, 85, 247)),
+            ((15, 23, 42), (19, 78, 74), (20, 184, 166)),
+            ((24, 24, 27), (136, 19, 55), (244, 63, 94)),
         ]
         c_top, c_bot, c_acc = palettes[scene_idx % len(palettes)]
 
@@ -2156,7 +2094,7 @@ def create_cinematic_scene_clip(
 
         bn_k = find_font(BENGALI_FONT_PATHS, 24)
         en_k = find_font(LATIN_FONT_PATHS, 24)
-        k_label = f"{BRAND_NAME_EN}  •  সিনেমেটিক দৃশ্য ও বিশ্লেষণ"
+        k_label = f"{BRAND_NAME_EN}  •  দৃশ্য {scene_idx + 1} — বিশ্লেষণ ও করণীয়"
         kw_w = measure_mixed_text_width(draw, k_label, bn_k, en_k)
         draw.rounded_rectangle([(VIDEO_WIDTH - kw_w) // 2 - 28, 175, (VIDEO_WIDTH + kw_w) // 2 + 28, 221], radius=22, fill=(*c_acc, 230))
         render_mixed_text_line(draw, (VIDEO_WIDTH - kw_w) // 2, 182, k_label, bn_k, en_k, fill=(255, 255, 255, 255))
@@ -2187,19 +2125,22 @@ def _build_fallback_infographic_clips(
     script: str,
     work_dir: str,
     seed_clip: Optional[str],
-    min_count: int = 3,
+    min_count: int = 4,
 ) -> List[str]:
-    substantive_pts = _extract_substantive_points(script, max_points=15)
+    substantive_pts = _extract_substantive_points(script, max_points=30)
     if not substantive_pts:
         substantive_pts = [
             f"{title} সম্পর্কিত মূল নির্দেশনা ও নিয়মাবলি",
             "প্রয়োজনীয় কাগজপত্র, তথ্য ও যোগ্যতা যাচাই করুন",
             "নির্ধারিত ধাপ ও সময়সীমা অনুযায়ী আবেদন সম্পন্ন করুন",
+            "ভবিষ্যৎ প্রয়োজনে রসিদ বা প্রমাণপত্র সংরক্ষণ করুন",
         ]
 
     clips: List[str] = []
     total_groups = max(min_count, math.ceil(len(substantive_pts) / 2))
-    total_groups = min(total_groups, 6)
+    total_groups = min(total_groups, 10)
+    used_subheads: set = set()
+    used_bullets: set = set()
 
     for g_idx in range(total_groups):
         start_i = (g_idx * 2) % len(substantive_pts)
@@ -2214,102 +2155,90 @@ def _build_fallback_infographic_clips(
             clip_idx=100 + g_idx,
             duration=8,
             bg_footage_clip=seed_clip,
+            used_subheads=used_subheads,
+            used_bullet_keys=used_bullets,
         )
         if card_clip:
             clips.append(card_clip)
     return clips
 
 
-def _detect_topic_domain(title: str, script: str, keywords: str) -> str:
-    txt = f"{title} {script[:1200]} {keywords}".lower()
-    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
-        return "land_law"
-    if any(k in txt for k in ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]):
-        return "health_family"
-    if any(k in txt for k in ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী"]):
-        return "travel_passport"
-    if any(k in txt for k in ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়"]):
-        return "finance_govt"
-    if any(k in txt for k in ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি"]):
-        return "education_career"
-    return "general_info"
+def _detect_topic_domains(title: str, script: str, keywords: str) -> List[str]:
+    """Detects all matching topic domains so multi-topic scripts get diverse visuals."""
+    txt = f"{title} {script[:2400]} {keywords}".lower()
+    matched: List[str] = []
+
+    domain_triggers = [
+        ("land_law", ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]),
+        ("health_family", ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]),
+        ("travel_passport", ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী"]),
+        ("finance_govt", ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়"]),
+        ("education_career", ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি"]),
+    ]
+
+    for dom_name, keys in domain_triggers:
+        if any(k in txt for k in keys):
+            matched.append(dom_name)
+
+    if not matched:
+        matched.append("general_info")
+    return matched
 
 
 def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]:
     kw_list = [k.strip() for k in str(keywords or "").split(",") if k.strip() and re.search(r"[A-Za-z]", k)]
-    combined_text = f"{title} {script}".lower()
-    domain = _detect_topic_domain(title, script, keywords)
+    domains = _detect_topic_domains(title, script, keywords)
+
     domain_queries = {
         "land_law": [
             "legal document signing desk",
             "reading contract papers office",
             "land map survey measurement",
             "courthouse law books library",
-            "handwriting notes notebook",
-            "business consultation discussion",
         ],
         "health_family": [
             "mother child care",
             "warm winter clothing",
             "family wellness care",
             "healthy nutrition",
-            "calm home care",
-            "sunny morning family",
         ],
         "travel_passport": [
             "airport terminal",
             "travel passport",
             "airplane flight",
             "luggage travel suitcase",
-            "document check counter",
         ],
         "finance_govt": [
             "digital banking laptop",
             "financial chart",
             "office finance",
-            "reading contract papers office",
-            "business consultation discussion",
+            "calculator budget notes",
         ],
         "education_career": [
             "students studying library",
             "classroom learning",
             "notebook desk",
-            "handwriting notes notebook",
-            "reading contract papers office",
+            "writing exam notes",
+        ],
+        "general_info": [
+            "reading notes desk",
+            "calm office workspace",
+            "everyday life home",
+            "business consultation discussion",
         ],
     }
-    if domain in domain_queries:
-        ordered = []
-        for dq in domain_queries[domain]:
+
+    ordered: List[str] = []
+    for dom in domains:
+        for dq in domain_queries.get(dom, domain_queries["general_info"]):
             if dq not in ordered:
                 ordered.append(dq)
-        for k in kw_list:
-            if k not in ordered:
-                ordered.append(k)
-        return ordered[:8]
 
-    topic_map = [
-        (["baby", "child", "শিশু", "বাচ্চা", "winter", "শীত", "cold", "সর্দি", "কাশি", "নিউমোনিয়া"], ["mother child care", "warm winter clothing", "sunny morning family", "healthy food family"]),
-        (["passport", "পাসপোর্ট", "visa", "ভিসা", "travel", "ভ্রমণ"], ["airport terminal", "travel passport", "airplane flight"]),
-        (["tax", "ট্যাক্স", "vat", "ভ্যাট", "customs", "কাস্টমস", "port", "বন্দর", "trade", "বাণিজ্য"], ["cargo ship port", "office finance", "business analytics"]),
-        (["company", "কোম্পানি", "business", "ব্যবসা", "registration", "নিবন্ধন", "office", "অফিস"], ["modern office meeting", "corporate teamwork", "business strategy"]),
-        (["health", "স্বাস্থ্য", "hospital", "চিকিৎসা", "medicine", "ওষুধ"], ["family wellness care", "healthy nutrition", "calm home care"]),
-        (["education", "শিক্ষা", "exam", "পরীক্ষা", "student", "ভর্তি", "university"], ["students studying library", "classroom learning", "notebook desk"]),
-        (["bank", "ব্যাংক", "loan", "ঋণ", "money", "টাকা", "card", "কার্ড", "online", "অনলাইন"], ["digital banking laptop", "financial chart", "smartphone payment"]),
-    ]
-    for triggers, mapped_kws in topic_map:
-        if any(t in combined_text for t in triggers):
-            for mk in mapped_kws:
-                if mk not in kw_list:
-                    kw_list.append(mk)
+    for k in kw_list:
+        if k not in ordered:
+            ordered.append(k)
 
-    defaults = ["calm family home", "warm sunlight nature", "healthy lifestyle", "document reading", "daily routine"]
-    for dk in defaults:
-        if len(kw_list) >= 6:
-            break
-        if dk not in kw_list:
-            kw_list.append(dk)
-    return kw_list[:7]
+    return ordered[:12]
 
 
 def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
@@ -2340,32 +2269,30 @@ def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
 
 
 def _expand_diverse_stock_queries(keywords: str, title: str, script: str) -> List[str]:
-    domain = _detect_topic_domain(title, script, keywords)
+    domains = _detect_topic_domains(title, script, keywords)
     base_list = _derive_search_keywords(keywords, title, script)
     domain_extras = {
         "land_law": ["law office desk", "property deed contract", "government office documents", "lawyer consultation"],
         "health_family": ["doctor patient care", "parenting child home", "warm blanket indoor", "healthy meal table"],
         "travel_passport": ["travel planning desk", "boarding pass airport", "journey road view"],
-        "finance_govt": ["accounting ledger desk", "office paperwork review", "calculator budget notes"],
-        "education_career": ["library books study", "writing exam notes", "teacher student desk"],
-        "general_info": ["reading notes desk", "calm office workspace", "everyday life home"],
+        "finance_govt": ["accounting ledger desk", "office paperwork review", "business strategy"],
+        "education_career": ["library books study", "teacher student desk", "handwriting notes notebook"],
+        "general_info": ["modern office meeting", "family wellness care", "digital banking laptop"],
     }
-    for ex in domain_extras.get(domain, []):
-        if ex not in base_list:
-            base_list.append(ex)
-    return base_list[:9]
+    for dom in domains:
+        for ex in domain_extras.get(dom, []):
+            if ex not in base_list:
+                base_list.append(ex)
+    return base_list[:14]
 
 
-def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int = 6, title: str = "", script: str = "") -> List[str]:
+def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int = 8, title: str = "", script: str = "") -> List[str]:
     if max_clips <= 0:
         return []
 
-    prioritized_clips: List[str] = []
-    live_shot_clip = capture_homebdinfo_adfree_screenshot_clip(
-        title=title, keywords=keywords, script=script, work_dir=work_dir, duration=10
+    prioritized_clips = capture_homebdinfo_adfree_screenshot_clips(
+        title=title, keywords=keywords, script=script, work_dir=work_dir, duration=8, max_clips=3
     )
-    if live_shot_clip:
-        prioritized_clips.append(live_shot_clip)
 
     remaining_slots = max(0, max_clips - len(prioritized_clips))
     if remaining_slots <= 0:
@@ -2373,7 +2300,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 
     api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not api_key:
-        print("ℹ️ PIXABAY_API_KEY set নেই; প্যাস্টেল ব্যাকগ্রাউন্ড, ব্রাউজার স্ক্রিনশট ও ইনফোগ্রাফিক কার্ড লুপ হবে।")
+        print("ℹ️ PIXABAY_API_KEY set নেই; প্যাস্টেল ব্যাকগ্রাউন্ড, ব্রাউজার স্ক্রিনশট ও ইউনিক ইনফোগ্রাফিক কার্ড লুপ হবে।")
         return prioritized_clips
 
     kw_list = _expand_diverse_stock_queries(keywords, title, script)
@@ -2395,8 +2322,15 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         "education_career": ["book", "study", "student", "school", "university", "write", "writing", "notebook", "desk", "read", "reading", "class", "pen"],
         "general_info": ["office", "desk", "paper", "book", "write", "home", "family", "city", "street", "meeting", "work", "talk"],
     }
-    cur_domain = _detect_topic_domain(title, script, keywords)
-    allowed_hints = domain_allowed_hints.get(cur_domain, domain_allowed_hints["general_info"])
+    matched_domains = _detect_topic_domains(title, script, keywords)
+    allowed_hints: List[str] = []
+    for dom in matched_domains:
+        for h_item in domain_allowed_hints.get(dom, []):
+            if h_item not in allowed_hints:
+                allowed_hints.append(h_item)
+    if not allowed_hints:
+        allowed_hints = domain_allowed_hints["general_info"]
+
     downloaded = []
     seen_ids = set()
 
@@ -2464,12 +2398,12 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
             continue
 
     final_clips = prioritized_clips + downloaded
-    print(f"🎞️ Loaded {len(final_clips)} visual clips (including HomeBDinfo live ad-free screenshot).")
+    print(f"🎞️ Loaded {len(final_clips)} visual clips across domains {matched_domains}.")
     return final_clips
 
 
 # ---------------------------------------------------------
-# 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY (ZERO BLACK SCREEN)
+# 6. NON-REPEATING SEQUENCE & FINAL 16:9 LONG VIDEO ASSEMBLY
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
     abs_p = os.path.abspath(path_str).replace("\\", "/")
@@ -2590,6 +2524,82 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     return sub_track_mov
 
 
+def _probe_clip_duration(clip_path: str, default_dur: float = 7.0) -> float:
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip_path],
+            capture_output=True,
+            text=True,
+        )
+        return max(1.5, float(probe.stdout.strip()))
+    except Exception:
+        return default_dur
+
+
+def _build_non_repeating_visual_sequence(
+    valid_clips: List[str],
+    target_duration: float,
+    work_dir: str,
+    fallback_title: str,
+    fallback_script: str,
+    seed_clip: Optional[str],
+) -> List[str]:
+    """Builds a smooth visual sequence avoiding back-to-back or premature card/scene repeats."""
+    pool = [cp for cp in valid_clips if cp and os.path.exists(cp) and os.path.getsize(cp) > 1024]
+    if not pool:
+        pool = _build_fallback_infographic_clips(
+            title=fallback_title,
+            script=fallback_script,
+            work_dir=work_dir,
+            seed_clip=seed_clip,
+            min_count=6,
+        )
+
+    substantive_pts = _extract_substantive_points(fallback_script, max_points=36) or [fallback_title]
+    extra_idx = 0
+    estimated_total = 0.0
+    for c in pool:
+        estimated_total += _probe_clip_duration(c, 7.0)
+
+    while estimated_total < target_duration + 6.0 and len(pool) < 16:
+        focus = substantive_pts[extra_idx % len(substantive_pts)]
+        sc_clip = create_cinematic_scene_clip(
+            fallback_title,
+            f"{focus} — বিস্তারিত বিশ্লেষণ (ধাপ {extra_idx + 1})",
+            work_dir,
+            scene_idx=200 + extra_idx,
+            duration=7,
+        )
+        extra_idx += 1
+        if sc_clip and sc_clip not in pool:
+            pool.append(sc_clip)
+            estimated_total += _probe_clip_duration(sc_clip, 7.0)
+        else:
+            break
+
+    sequence: List[str] = []
+    elapsed = 0.0
+    recent_history: List[str] = []
+    max_recent_window = max(2, len(pool) - 1)
+    step = 0
+
+    while elapsed < target_duration + 2.0:
+        # Prefer clips not shown in the recent window to prevent repetition
+        candidates = [c for c in pool if c not in recent_history]
+        if not candidates:
+            candidates = [c for c in pool if c != (recent_history[-1] if recent_history else "")] or pool
+
+        chosen = candidates[step % len(candidates)]
+        sequence.append(chosen)
+        elapsed += _probe_clip_duration(chosen, 7.0)
+        recent_history.append(chosen)
+        if len(recent_history) > max_recent_window:
+            recent_history.pop(0)
+        step += 1
+
+    return sequence
+
+
 def _build_base_visual_layer(
     voice_dur: float,
     seed_clip: Optional[str],
@@ -2614,32 +2624,28 @@ def _build_base_visual_layer(
             script=fallback_script,
             work_dir=work_dir,
             seed_clip=seed_clip,
-            min_count=4,
+            min_count=6,
         )
     if not valid_clips and os.path.exists(backdrop_motion_mp4):
         valid_clips = [backdrop_motion_mp4]
 
-    timeline_clips = []
+    timeline_clips: List[str] = []
     elapsed = 0.0
 
     if os.path.exists(hook_mp4) and os.path.getsize(hook_mp4) > 1024:
         timeline_clips.append(hook_mp4)
         elapsed += min(HOOK_DURATION, safe_dur)
 
-    idx = 0
-    while elapsed < safe_dur + 2.0:
-        clip = valid_clips[idx % len(valid_clips)]
-        timeline_clips.append(clip)
-        probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip],
-            capture_output=True, text=True
-        )
-        try:
-            cdur = max(2.0, float(probe.stdout.strip()))
-        except Exception:
-            cdur = 7.0
-        elapsed += cdur
-        idx += 1
+    remaining_dur = max(1.0, (safe_dur + 2.0) - elapsed)
+    non_repeating_body = _build_non_repeating_visual_sequence(
+        valid_clips=valid_clips,
+        target_duration=remaining_dur,
+        work_dir=work_dir,
+        fallback_title=fallback_title,
+        fallback_script=fallback_script,
+        seed_clip=seed_clip,
+    )
+    timeline_clips.extend(non_repeating_body)
 
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as cf:
@@ -2682,7 +2688,7 @@ def build_final_long_video(
     total_duration = voice_dur + OUTRO_DURATION
 
     seed_clip = visual_clips[0] if visual_clips else None
-    
+
     clean_hook_override = strip_visual_stage_directions(hook_text_override)
     if clean_hook_override and len(clean_hook_override) >= 10:
         hook_line = clean_hook_override
@@ -2788,7 +2794,8 @@ def build_final_long_video(
     f_parts = [
         f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,tpad=stop_mode=clone:stop_duration={OUTRO_DURATION:.2f}[v_base]",
         f"[v_base][2:v]overlay=W-w-36:32:enable='between(t,0,{voice_dur:.2f})'[v_wm]",
-        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:828:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
+        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",
+        f"[v_wm][sub_rgba]overlay=(W-w)/2:828:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
         f"[v_sub]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
         f"[v_prog][4:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
         f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[thumb_cover]",
@@ -2827,7 +2834,7 @@ def build_final_long_video(
 
 
 # ---------------------------------------------------------
-# 8. SHEET QUEUE & PUBLISHING ORCHESTRATOR
+# 7. SHEET QUEUE & PUBLISHING ORCHESTRATOR
 # ---------------------------------------------------------
 def _parse_schedule_dt(raw_val: str):
     txt = str(raw_val or "").strip()
@@ -2975,7 +2982,7 @@ def sync_publish_queues_from_production(spreadsheet, now_dt: datetime):
 
 
 def main():
-    print(f"Starting 16:9 {BRAND_NAME_EN} Long Video Production Pipeline v14...")
+    print(f"Starting 16:9 {BRAND_NAME_EN} Long Video Production Pipeline v14.5...")
     try:
         spreadsheet = get_google_sheet()
         print(f"✅ Successfully connected to Google Sheet: {spreadsheet.title}")
@@ -3080,30 +3087,40 @@ def main():
             print(f"1. Generating natural voiceover & prosody for {tid}...")
             voice_wav, kinetic_segments = generate_natural_voiceover(cleaned_vo_script, work_dir)
 
-            print("2. Building cinematic 16:9 footage, HomeBDinfo live screenshot & substantive key-point cards...")
+            print("2. Building non-repeating multi-topic 16:9 footage, HomeBDinfo live screenshots & unique key-point cards...")
             stock_clips = download_relevant_stock_clips(
                 keywords, work_dir, max_clips=18, title=clean_title_for_vo, script=cleaned_vo_script
             )
-            substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
+            substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=36)
 
             if not stock_clips:
                 scene_sources = substantive_pts if substantive_pts else [clean_title_for_vo]
-                for sc_i in range(min(5, len(scene_sources))):
+                for sc_i in range(min(8, len(scene_sources))):
                     sc_clip = create_cinematic_scene_clip(
                         clean_title_for_vo, scene_sources[sc_i], work_dir, sc_i, duration=7
                     )
                     if sc_clip:
                         stock_clips.append(sc_clip)
 
-            card_count = max(2, min(5, math.ceil(max(1, len(substantive_pts)) / 3)))
+            card_count = max(3, min(8, math.ceil(max(1, len(substantive_pts)) / 2)))
             card_clips = []
+            used_subheads: set = set()
+            used_bullet_keys: set = set()
+
             for c_idx in range(card_count):
                 pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
                 if not pts:
                     pts = substantive_pts[:2] if substantive_pts else [clean_title_for_vo]
                 bg_seed = stock_clips[c_idx % len(stock_clips)] if stock_clips else None
                 m_clip = create_dynamic_topic_graphic_clip(
-                    clean_title_for_vo, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
+                    clean_title_for_vo,
+                    pts,
+                    work_dir,
+                    c_idx,
+                    duration=7,
+                    bg_footage_clip=bg_seed,
+                    used_subheads=used_subheads,
+                    used_bullet_keys=used_bullet_keys,
                 )
                 if m_clip:
                     card_clips.append(m_clip)
