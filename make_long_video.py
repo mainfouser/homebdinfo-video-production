@@ -1185,75 +1185,130 @@ def create_hook_banner_clip(
     work_dir: str,
     duration: float = HOOK_DURATION,
 ):
+    safe_dur = max(1.5, float(duration))
+    n_frames = max(1, int(round(safe_dur * FPS)))
+    hook_frames_dir = os.path.join(work_dir, "hook_anim_frames")
+    os.makedirs(hook_frames_dir, exist_ok=True)
+
     bg = _build_cinematic_backdrop_16x9(seed_clip, work_dir)
-    scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 75))
-    base = Image.alpha_composite(bg, scrim)
+    scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 82))
+    backdrop = Image.alpha_composite(bg, scrim)
+    bg.close()
+    scrim.close()
 
     clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
-    bn_t = find_font(BENGALI_FONT_PATHS, 54)
-    en_t = find_font(LATIN_FONT_PATHS, 50)
+    bn_t = find_font(BENGALI_FONT_PATHS, 56)
+    en_t = find_font(LATIN_FONT_PATHS, 52)
 
     clean_hook = re.sub(r"[•✔*#]+|https?://\S+", "", strip_visual_stage_directions(hook_line)).strip()
-    bn_h = find_font(BENGALI_FONT_PATHS, 36)
-    en_h = find_font(LATIN_FONT_PATHS, 34)
-
-    probe_draw = ImageDraw.Draw(base)
-    t_lines = wrap_text_by_pixel(probe_draw, clean_title, bn_t, en_t, VIDEO_WIDTH - 360)[:2]
-    h_lines = wrap_text_by_pixel(probe_draw, clean_hook, bn_h, en_h, VIDEO_WIDTH - 400)[:2]
-
-    card_w = 1520
-    card_h = 84 + len(t_lines) * 74 + 28 + len(h_lines) * 52 + 48
-    card_x0 = (VIDEO_WIDTH - card_w) // 2
-    card_y0 = max(150, (VIDEO_HEIGHT - card_h) // 2 - 15)
-    card_x1 = card_x0 + card_w
-    card_y1 = card_y0 + card_h
-
-    base = _draw_soft_drop_shadow(base, card_x0, card_y0, card_x1, card_y1, radius=32, offset_y=14, shadow_alpha=42)
-    draw = ImageDraw.Draw(base)
-
-    draw.rounded_rectangle(
-        [card_x0, card_y0, card_x1, card_y1],
-        radius=32,
-        fill=(255, 255, 255, 248),
-        outline=(226, 232, 240, 255),
-        width=2,
-    )
+    bn_h = find_font(BENGALI_FONT_PATHS, 38)
+    en_h = find_font(LATIN_FONT_PATHS, 36)
 
     bn_badge = find_font(BENGALI_FONT_PATHS, 24)
     en_badge = find_font(LATIN_FONT_PATHS, 24)
-    badge_txt = f"গুরুত্বপূর্ণ নির্দেশিকা • {BRAND_NAME_EN}"
-    bw_txt = measure_mixed_text_width(draw, badge_txt, bn_badge, en_badge)
-    badge_w = max(320, bw_txt + 56)
-    badge_h = 44
-    bx0 = (VIDEO_WIDTH - badge_w) // 2
-    by0 = card_y0 - (badge_h // 2)
-    draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=22, fill=(15, 23, 42, 255))
-    render_mixed_text_line(draw, bx0 + (badge_w - bw_txt) // 2, by0 + 7, badge_txt, bn_badge, en_badge, fill=(255, 255, 255, 255))
+    bn_tag = find_font(BENGALI_FONT_PATHS, 26)
+    en_tag = find_font(LATIN_FONT_PATHS, 26)
 
-    cur_y = card_y0 + 48
-    for ln in t_lines:
-        lw = measure_mixed_text_width(draw, ln, bn_t, en_t)
-        render_two_tone_text_line(draw, (VIDEO_WIDTH - lw) // 2, cur_y, ln, bn_t, en_t, base_fill=(15, 23, 42, 255))
-        cur_y += 74
+    probe_draw = ImageDraw.Draw(backdrop)
+    t_lines = wrap_text_by_pixel(probe_draw, clean_title, bn_t, en_t, VIDEO_WIDTH - 420)[:2]
+    h_lines = wrap_text_by_pixel(probe_draw, clean_hook, bn_h, en_h, VIDEO_WIDTH - 440)[:2]
 
-    draw.line([(card_x0 + 110, cur_y + 6), (card_x1 - 110, cur_y + 6)], fill=(226, 232, 240, 255), width=2)
-    cur_y += 28
+    card_w = 1540
+    card_h = 92 + len(t_lines) * 76 + 34 + len(h_lines) * 54 + 54
+    card_x0 = (VIDEO_WIDTH - card_w) // 2
+    card_y0 = max(135, (VIDEO_HEIGHT - card_h) // 2 - 20)
+    card_x1 = card_x0 + card_w
+    card_y1 = card_y0 + card_h
 
-    for hl in h_lines:
-        hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
-        hook_row_x = (VIDEO_WIDTH - hw) // 2
-        _draw_green_checkmark(draw, hook_row_x - 30, cur_y + 22, size=18)
-        render_two_tone_text_line(draw, hook_row_x + 4, cur_y, hl, bn_h, en_h, base_fill=(51, 65, 85, 255))
-        cur_y += 52
+    for f_idx in range(n_frames):
+        t_sec = f_idx / FPS
+        e_card = _smooth_ease_out(min(1.0, t_sec / 0.35))
+        e_title = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.15) / 0.40)))
+        e_hook = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.35) / 0.45)))
 
-    hook_png = os.path.join(work_dir, "hook_card_16x9.png")
-    base.convert("RGB").save(hook_png, "PNG")
-    del bg, scrim, base, draw
-    gc.collect()
+        frame = backdrop.copy()
+        y_shift = int((1.0 - e_card) * 26)
+        frame = _draw_soft_drop_shadow(frame, card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift, radius=34, offset_y=14, shadow_alpha=46)
+        draw = ImageDraw.Draw(frame)
 
-    _encode_lightweight_motion_clip_16x9(hook_png, out_mp4, duration=max(1, int(round(duration))))
-    if os.path.exists(hook_png):
-        os.remove(hook_png)
+        # Left accent stripe + clean elevated card for clear visual distinction from content cards
+        draw.rounded_rectangle(
+            [card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift],
+            radius=34,
+            fill=(255, 255, 255, 250),
+            outline=(203, 213, 225, 255),
+            width=2,
+        )
+        draw.rounded_rectangle(
+            [card_x0 + 18, card_y0 + y_shift + 24, card_x0 + 30, card_y1 + y_shift - 24],
+            radius=6,
+            fill=(220, 38, 38, 255),
+        )
+
+        badge_txt = f"হুক • কেন এখনই জানা জরুরি — {BRAND_NAME_EN}"
+        bw_txt = measure_mixed_text_width(draw, badge_txt, bn_badge, en_badge)
+        badge_w = max(380, bw_txt + 64)
+        badge_h = 46
+        bx0 = (VIDEO_WIDTH - badge_w) // 2
+        by0 = card_y0 + y_shift - (badge_h // 2)
+        draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=23, fill=(220, 38, 38, 255))
+        render_mixed_text_line(draw, bx0 + (badge_w - bw_txt) // 2, by0 + 8, badge_txt, bn_badge, en_badge, fill=(255, 255, 255, 255))
+
+        cur_y = card_y0 + y_shift + 52 + int((1.0 - e_title) * 14)
+        for ln in t_lines:
+            lw = measure_mixed_text_width(draw, ln, bn_t, en_t)
+            render_two_tone_text_line(draw, (VIDEO_WIDTH - lw) // 2, cur_y, ln, bn_t, en_t, base_fill=(15, 23, 42, 255))
+            cur_y += 76
+
+        # Animated progress/accent bar under title
+        bar_full_w = card_x1 - card_x0 - 220
+        bar_active_w = max(40, int(bar_full_w * min(1.0, (t_sec / max(0.5, safe_dur)) * 1.35)))
+        bar_x0 = (VIDEO_WIDTH - bar_full_w) // 2
+        bar_y = cur_y + 4
+        draw.rounded_rectangle([bar_x0, bar_y, bar_x0 + bar_full_w, bar_y + 6], radius=3, fill=(226, 232, 240, 255))
+        draw.rounded_rectangle([bar_x0, bar_y, bar_x0 + bar_active_w, bar_y + 6], radius=3, fill=(22, 163, 74, 255))
+        cur_y += 30 + int((1.0 - e_hook) * 14)
+
+        for hl in h_lines:
+            hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
+            hook_row_x = (VIDEO_WIDTH - hw) // 2
+            _draw_green_checkmark(draw, hook_row_x - 32, cur_y + 23, size=19)
+            render_two_tone_text_line(draw, hook_row_x + 4, cur_y, hl, bn_h, en_h, base_fill=(30, 41, 59, 255))
+            cur_y += 54
+
+        slogan_txt = "সঠিক তথ্য, সহজ জীবন"
+        sw_txt = measure_mixed_text_width(draw, slogan_txt, bn_tag, en_tag)
+        draw.rounded_rectangle(
+            [(VIDEO_WIDTH - sw_txt) // 2 - 22, card_y1 + y_shift + 14, (VIDEO_WIDTH + sw_txt) // 2 + 22, card_y1 + y_shift + 54],
+            radius=18,
+            fill=(255, 255, 255, 215),
+        )
+        render_mixed_text_line(draw, (VIDEO_WIDTH - sw_txt) // 2, card_y1 + y_shift + 18, slogan_txt, bn_tag, en_tag, fill=(22, 163, 74, 255))
+
+        fp = os.path.join(hook_frames_dir, f"hook_{f_idx:04d}.png")
+        frame.convert("RGB").save(fp, "PNG")
+        del frame, draw
+
+    backdrop.close()
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-threads", "2",
+            "-framerate", str(FPS),
+            "-i", os.path.join(hook_frames_dir, "hook_%04d.png"),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.2f}", out_mp4,
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    for fn in os.listdir(hook_frames_dir):
+        fp = os.path.join(hook_frames_dir, fn)
+        if os.path.exists(fp):
+            os.remove(fp)
+    if os.path.exists(hook_frames_dir):
+        os.rmdir(hook_frames_dir)
     gc.collect()
 
 
@@ -1967,9 +2022,74 @@ def _build_fallback_infographic_clips(
     return clips
 
 
+def _detect_topic_domain(title: str, script: str, keywords: str) -> str:
+    txt = f"{title} {script[:1200]} {keywords}".lower()
+    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
+        return "land_law"
+    if any(k in txt for k in ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]):
+        return "health_family"
+    if any(k in txt for k in ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী"]):
+        return "travel_passport"
+    if any(k in txt for k in ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়"]):
+        return "finance_govt"
+    if any(k in txt for k in ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি"]):
+        return "education_career"
+    return "general_info"
+
+
 def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]:
     kw_list = [k.strip() for k in str(keywords or "").split(",") if k.strip() and re.search(r"[A-Za-z]", k)]
     combined_text = f"{title} {script}".lower()
+    domain = _detect_topic_domain(title, script, keywords)
+    domain_queries = {
+        "land_law": [
+            "legal document signing desk",
+            "reading contract papers office",
+            "land map survey measurement",
+            "courthouse law books library",
+            "handwriting notes notebook",
+            "business consultation discussion",
+        ],
+        "health_family": [
+            "mother child care",
+            "warm winter clothing",
+            "family wellness care",
+            "healthy nutrition",
+            "calm home care",
+            "sunny morning family",
+        ],
+        "travel_passport": [
+            "airport terminal",
+            "travel passport",
+            "airplane flight",
+            "luggage travel suitcase",
+            "document check counter",
+        ],
+        "finance_govt": [
+            "digital banking laptop",
+            "financial chart",
+            "office finance",
+            "reading contract papers office",
+            "business consultation discussion",
+        ],
+        "education_career": [
+            "students studying library",
+            "classroom learning",
+            "notebook desk",
+            "handwriting notes notebook",
+            "reading contract papers office",
+        ],
+    }
+    if domain in domain_queries:
+        ordered = []
+        for dq in domain_queries[domain]:
+            if dq not in ordered:
+                ordered.append(dq)
+        for k in kw_list:
+            if k not in ordered:
+                ordered.append(k)
+        return ordered[:8]
+
     topic_map = [
         (["baby", "child", "শিশু", "বাচ্চা", "winter", "শীত", "cold", "সর্দি", "কাশি", "নিউমোনিয়া"], ["mother child care", "warm winter clothing", "sunny morning family", "healthy food family"]),
         (["passport", "পাসপোর্ট", "visa", "ভিসা", "travel", "ভ্রমণ"], ["airport terminal", "travel passport", "airplane flight"]),
@@ -2026,21 +2146,20 @@ def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
 
 
 def _expand_diverse_stock_queries(keywords: str, title: str, script: str) -> List[str]:
+    domain = _detect_topic_domain(title, script, keywords)
     base_list = _derive_search_keywords(keywords, title, script)
-    extra_pool = [
-        "legal document signing desk",
-        "land map survey measurement",
-        "courthouse law books library",
-        "business consultation discussion",
-        "reading contract papers office",
-        "calm outdoor morning street",
-        "handwriting notes notebook",
-        "family home living room",
-    ]
-    for ex in extra_pool:
+    domain_extras = {
+        "land_law": ["law office desk", "property deed contract", "government office documents", "lawyer consultation"],
+        "health_family": ["doctor patient care", "parenting child home", "warm blanket indoor", "healthy meal table"],
+        "travel_passport": ["travel planning desk", "boarding pass airport", "journey road view"],
+        "finance_govt": ["accounting ledger desk", "office paperwork review", "calculator budget notes"],
+        "education_career": ["library books study", "writing exam notes", "teacher student desk"],
+        "general_info": ["reading notes desk", "calm office workspace", "everyday life home"],
+    }
+    for ex in domain_extras.get(domain, []):
         if ex not in base_list:
             base_list.append(ex)
-    return base_list[:10]
+    return base_list[:9]
 
 
 def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int = 6, title: str = "", script: str = "") -> List[str]:
@@ -2068,8 +2187,20 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         "animal", "monkey", "baboon", "ape", "fire", "flame", "wildfire",
         "dog", "cat", "bird", "insect", "spider", "snake", "skull", "blood",
         "green screen", "greenscreen", "chroma", "chromakey", "cartoon", "animation",
-        "skeleton", "x-ray", "xray", "mri", "ct scan", "heart", "ecg", "ekg", "cardiogram", "pulse", "monitor", "hospital bed"
+        "skeleton", "x-ray", "xray", "mri", "ct scan", "heart", "ecg", "ekg", "cardiogram", "pulse", "monitor", "hospital bed",
+        "bitcoin", "crypto", "cryptocurrency", "blockchain", "hacker", "cyber", "matrix", "chess", "checkmate",
+        "casino", "poker", "lottery", "neon", "abstract", "3d render", "futuristic", "sci-fi", "space", "galaxy", "drone", "concert", "party"
     }
+    domain_allowed_hints = {
+        "land_law": ["document", "paper", "book", "law", "court", "office", "desk", "write", "writing", "pen", "sign", "contract", "map", "land", "house", "building", "meeting", "talk", "discussion", "read", "reading", "note", "table", "suit", "lawyer", "judge"],
+        "health_family": ["family", "child", "baby", "mother", "parent", "home", "care", "health", "winter", "warm", "cloth", "food", "eat", "sleep", "doctor", "smile", "indoor"],
+        "travel_passport": ["airport", "passport", "plane", "flight", "travel", "bag", "luggage", "ticket", "terminal", "journey", "street", "city"],
+        "finance_govt": ["money", "bank", "office", "calculator", "paper", "document", "chart", "business", "computer", "laptop", "desk", "meeting"],
+        "education_career": ["book", "study", "student", "school", "university", "write", "writing", "notebook", "desk", "read", "reading", "class", "pen"],
+        "general_info": ["office", "desk", "paper", "book", "write", "home", "family", "city", "street", "meeting", "work", "talk"],
+    }
+    cur_domain = _detect_topic_domain(title, script, keywords)
+    allowed_hints = domain_allowed_hints.get(cur_domain, domain_allowed_hints["general_info"])
     downloaded = []
     seen_ids = set()
 
@@ -2091,6 +2222,8 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
                     continue
                 tags_str = str(hit.get("tags", "")).lower()
                 if any(b in tags_str for b in banned_tags):
+                    continue
+                if tags_str and not any(ah in tags_str for ah in allowed_hints):
                     continue
                 videos = hit.get("videos", {})
                 vid_info = videos.get("large") or videos.get("medium") or videos.get("small")
