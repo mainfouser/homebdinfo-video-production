@@ -1566,17 +1566,8 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
                 best_score = score
                 best_entry = {"title": e_title, "url": e_url, "score": score}
 
-        if best_entry and best_score > 0:
+        if best_entry:
             return best_entry
-
-        for entry in entries:
-            for lnk in entry.get("link", []) or []:
-                if lnk.get("rel") == "alternate" and lnk.get("href"):
-                    return {
-                        "title": str(entry.get("title", {}).get("$t", "") or "HomeBDinfo"),
-                        "url": str(lnk.get("href")).strip(),
-                        "score": 0,
-                    }
     except Exception as exc:
         print(f"Warning: HomeBDinfo feed lookup error: {exc}")
     return None
@@ -1787,12 +1778,14 @@ def _is_intro_or_salam_only(text: str) -> bool:
     s = strip_visual_stage_directions(text).strip()
     if not s:
         return True
+    if "?" in s:
+        return True
     intro_patterns = [
         r"^(?:আসসালামু\s*আলাইকুম|সালাম|স্বাগতম|নমস্কার|আজকের\s*ভিডিওতে|আজকে\s*আমরা|ভিডিওটি\s*শুরু\s*করছি|আশা\s*করি\s*ভালো\s*আছেন)",
     ]
-    if any(re.match(p, s, flags=re.IGNORECASE) for p in intro_patterns) and len(s.split()) <= 14:
+    if any(re.match(p, s, flags=re.IGNORECASE) for p in intro_patterns) and len(s.split()) <= 16:
         return True
-    if len(s) < 14:
+    if len(s) < 16 or len(s.split()) <= 2:
         return True
     return False
 
@@ -1955,10 +1948,11 @@ def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]
     kw_list = [k.strip() for k in str(keywords or "").split(",") if k.strip() and re.search(r"[A-Za-z]", k)]
     combined_text = f"{title} {script}".lower()
     topic_map = [
+        (["baby", "child", "শিশু", "বাচ্চা", "winter", "শীত", "cold", "সর্দি", "কাশি", "নিউমোনিয়া"], ["mother child care", "warm winter clothing", "sunny morning family", "healthy food family"]),
         (["passport", "পাসপোর্ট", "visa", "ভিসা", "travel", "ভ্রমণ"], ["airport terminal", "travel passport", "airplane flight"]),
         (["tax", "ট্যাক্স", "vat", "ভ্যাট", "customs", "কাস্টমস", "port", "বন্দর", "trade", "বাণিজ্য"], ["cargo ship port", "office finance", "business analytics"]),
         (["company", "কোম্পানি", "business", "ব্যবসা", "registration", "নিবন্ধন", "office", "অফিস"], ["modern office meeting", "corporate teamwork", "business strategy"]),
-        (["health", "স্বাস্থ্য", "hospital", "চিকিৎসা", "medicine", "ওষুধ"], ["medical doctor clinic", "hospital care", "healthcare lab"]),
+        (["health", "স্বাস্থ্য", "hospital", "চিকিৎসা", "medicine", "ওষুধ"], ["family wellness care", "healthy nutrition", "calm home care"]),
         (["education", "শিক্ষা", "exam", "পরীক্ষা", "student", "ভর্তি", "university"], ["students studying library", "classroom learning", "notebook desk"]),
         (["bank", "ব্যাংক", "loan", "ঋণ", "money", "টাকা", "card", "কার্ড", "online", "অনলাইন"], ["digital banking laptop", "financial chart", "smartphone payment"]),
     ]
@@ -1968,7 +1962,7 @@ def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]
                 if mk not in kw_list:
                     kw_list.append(mk)
 
-    defaults = ["office work", "digital technology", "document review", "modern city", "business meeting", "laptop typing"]
+    defaults = ["calm family home", "warm sunlight nature", "healthy lifestyle", "document reading", "daily routine"]
     for dk in defaults:
         if len(kw_list) >= 6:
             break
@@ -2033,7 +2027,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         "animal", "monkey", "baboon", "ape", "fire", "flame", "wildfire",
         "dog", "cat", "bird", "insect", "spider", "snake", "skull", "blood",
         "green screen", "greenscreen", "chroma", "chromakey", "cartoon", "animation",
-        "skeleton", "x-ray", "xray", "mri", "ct scan"
+        "skeleton", "x-ray", "xray", "mri", "ct scan", "heart", "ecg", "ekg", "cardiogram", "pulse", "monitor", "hospital bed"
     }
     downloaded = []
     seen_ids = set()
@@ -2076,7 +2070,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
                                 f"eq=brightness=0.02:contrast=1.06:saturation=1.05,format=yuv420p"
                             ),
                             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS),
-                            "-t", "10", norm_p,
+                            "-t", "6", norm_p,
                         ],
                         check=True,
                         stdout=subprocess.DEVNULL,
@@ -2135,11 +2129,11 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     blank_png = os.path.join(sub_dir, "blank.png")
     Image.new("RGBA", (1760, 176), (0, 0, 0, 0)).save(blank_png, "PNG")
 
-    seg_pngs = []
+    raw_items = []
     for idx, seg in enumerate(kinetic_segments):
         st = max(0.0, float(seg.get("start", 0.0)))
         en = min(safe_voice_dur, float(seg.get("end", st)))
-        if st >= safe_voice_dur or en <= st + 0.02:
+        if st >= safe_voice_dur or en <= st + 0.05:
             continue
         txt = strip_visual_stage_directions(str(seg.get("text", "")))
         if not txt:
@@ -2148,59 +2142,83 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
         try:
             create_clean_subtitle_png(txt, bool(seg.get("is_hook", False)), kp)
             if os.path.exists(kp) and os.path.getsize(kp) > 0:
-                seg_pngs.append((kp, st, en))
+                raw_items.append((st, en, kp))
         except Exception as exc:
             print(f"Warning: subtitle frame {idx} skipped: {exc}")
 
-    entries = []
+    raw_items.sort(key=lambda x: x[0])
+
+    # Normalize timeline so there are no gaps or overlapping times across voice_dur
+    timeline_slots = []
     cursor = 0.0
-    for kp, st, en in sorted(seg_pngs, key=lambda x: x[1]):
-        if st < cursor:
-            st = cursor
-        if en <= st + 0.02:
-            continue
-        if st - cursor >= 0.02:
-            entries.append((blank_png, round(st - cursor, 3)))
-        entries.append((kp, round(en - st, 3)))
-        cursor = en
+    for st, en, kp in raw_items:
+        actual_start = max(cursor, st)
+        actual_end = max(actual_start + 0.25, en)
+        if actual_start >= safe_voice_dur:
+            break
+        actual_end = min(safe_voice_dur, actual_end)
+        if actual_start - cursor >= 0.04:
+            timeline_slots.append((blank_png, round(actual_start - cursor, 3)))
+        if actual_end - actual_start >= 0.04:
+            timeline_slots.append((kp, round(actual_end - actual_start, 3)))
+            cursor = actual_end
 
-    if safe_voice_dur - cursor >= 0.02:
-        entries.append((blank_png, round(safe_voice_dur - cursor, 3)))
+    if safe_voice_dur - cursor >= 0.04:
+        timeline_slots.append((blank_png, round(safe_voice_dur - cursor, 3)))
 
-    valid_entries = [(p, d) for p, d in entries if p and os.path.exists(p) and d >= 0.02]
-    if not valid_entries:
-        valid_entries = [(blank_png, round(safe_voice_dur, 3))]
+    if not timeline_slots:
+        timeline_slots = [(blank_png, round(safe_voice_dur, 3))]
 
-    concat_file = os.path.join(sub_dir, "sub_concat.txt")
-    with open(concat_file, "w", encoding="utf-8") as f:
-        for img_path, dur in valid_entries:
-            f.write(f"file '{_escape_concat_path(img_path)}'\n")
-            f.write(f"duration {dur:.3f}\n")
-        f.write(f"file '{_escape_concat_path(valid_entries[-1][0])}'\n")
-
-    sub_mov = os.path.join(work_dir, "kinetic_track_16x9.mov")
-    try:
+    # Render each slot as a small video segment and concat with stream copy for rock-solid timing
+    part_videos = []
+    for s_idx, (img_p, dur_s) in enumerate(timeline_slots):
+        part_mp4 = os.path.join(sub_dir, f"part_{s_idx:04d}.mp4")
         subprocess.run(
             [
                 "ffmpeg", "-y", "-threads", "2",
-                "-f", "concat", "-safe", "0", "-i", concat_file,
-                "-vf", "fps=15,format=rgba",
-                "-c:v", "png", "-pix_fmt", "rgba",
-                "-t", f"{safe_voice_dur:.3f}", sub_mov,
+                "-loop", "1", "-i", img_p,
+                "-vf", "scale=1760:176,format=yuv420p",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                "-r", str(FPS), "-t", f"{dur_s:.3f}", part_mp4,
             ],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    except subprocess.CalledProcessError as exc:
-        print(f"Warning: concat subtitle track fallback ({exc.returncode}), generating clean overlay...")
-        _create_blank_subtitle_mov(sub_mov, safe_voice_dur)
+        if os.path.exists(part_mp4) and os.path.getsize(part_mp4) > 256:
+            part_videos.append(part_mp4)
 
-    # Ensure non-empty valid MOV track
-    if not os.path.exists(sub_mov) or os.path.getsize(sub_mov) < 256:
-        _create_blank_subtitle_mov(sub_mov, safe_voice_dur)
+    sub_track_mp4 = os.path.join(work_dir, "kinetic_track_16x9.mp4")
+    if part_videos:
+        list_p = os.path.join(sub_dir, "parts_concat.txt")
+        with open(list_p, "w", encoding="utf-8") as lf:
+            for pv in part_videos:
+                lf.write(f"file '{_escape_concat_path(pv)}'\n")
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-threads", "2",
+                "-f", "concat", "-safe", "0", "-i", list_p,
+                "-c:v", "copy", "-t", f"{safe_voice_dur:.3f}", sub_track_mp4,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    if not os.path.exists(sub_track_mp4) or os.path.getsize(sub_track_mp4) < 256:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-threads", "2",
+                "-f", "lavfi", "-i", f"color=c=black:s=1760x176:r={FPS}:d={safe_voice_dur:.3f}",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", sub_track_mp4,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
     gc.collect()
-    return sub_mov
+    return sub_track_mp4
 
 
 def _build_base_visual_layer(
@@ -2294,16 +2312,19 @@ def build_final_long_video(
     total_duration = voice_dur + OUTRO_DURATION
 
     seed_clip = visual_clips[0] if visual_clips else None
-    substantive_pts = _extract_substantive_points(script_text, max_points=6)
-    if substantive_pts:
-        first_pt = substantive_pts[0]
-        second_pt = substantive_pts[1] if len(substantive_pts) > 1 else "সঠিক নিয়ম ও সতর্কতা জেনে নিন।"
-        if len(first_pt) < 55 and len(second_pt) < 65:
-            hook_line = f"{first_pt} {second_pt}".strip()
-        else:
-            hook_line = first_pt
+    substantive_pts = _extract_substantive_points(script_text, max_points=8)
+    actionable_pts = [
+        p for p in substantive_pts
+        if not ("?" in p or "কী" in p or "কেন" in p or "কীভাবে" in p or len(p) > 85)
+    ]
+    if actionable_pts:
+        hook_line = actionable_pts[0]
+    elif substantive_pts:
+        cand = substantive_pts[0]
+        words = cand.split()
+        hook_line = " ".join(words[:10]) + ("..." if len(words) > 10 else "")
     else:
-        hook_line = kinetic_segments[0]["text"] if kinetic_segments else title
+        hook_line = f"{BRAND_NAME} এর বিশেষ নির্দেশিকা ও পরামর্শ"
     hook_mp4 = os.path.join(work_dir, "hook_banner_16x9.mp4")
     create_hook_banner_clip(title, hook_line, seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
 
@@ -2342,7 +2363,7 @@ def build_final_long_video(
     f_parts = [
         f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,tpad=stop_mode=clone:stop_duration={OUTRO_DURATION:.2f}[v_base]",
         f"[v_base][2:v]overlay=W-w-36:32:enable='between(t,0,{voice_dur:.2f})'[v_wm]",
-        f"[v_wm][3:v]overlay=(W-w)/2:856:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
+        f"[3:v]scale=1760:176,format=rgba,colorkey=black:0.12:0.05[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:856:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
         f"[v_sub]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
         f"[v_prog][4:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
         f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}[thumb_cover]",
