@@ -415,28 +415,28 @@ META_HEADING_STANDALONE_RE = re.compile(
 SALAM_FIX_PATTERNS = [
     (
         re.compile(
-            r"আসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?",
+            r"\bআসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?\b",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"আসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
+            r"\bআসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"আসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
+            r"\bআসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"আসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু",
+            r"\bআসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু\b",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
@@ -521,8 +521,7 @@ def strip_visual_stage_directions(text: str) -> str:
             s = after
         cleaned_lines.append(s)
 
-    normalized = normalize_salam_and_headings("
-".join(cleaned_lines))
+    normalized = normalize_salam_and_headings("\n".join(cleaned_lines))
     return normalized.strip()
 
 
@@ -544,7 +543,7 @@ def clean_voiceover_script(text: str) -> str:
         t,
     )
     t = re.sub(
-        r"(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)",
+        r"\b(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)\b",
         lambda m: _spell_domain_for_tts(m.group(0)),
         t,
         flags=re.IGNORECASE,
@@ -697,9 +696,8 @@ def _concat_wav_files_via_list(wav_files: List[str], out_wav: str, work_dir: str
     list_txt = os.path.join(work_dir, f"concat_list_{int(time.time()*1000)%100000}.txt")
     with open(list_txt, "w", encoding="utf-8") as lf:
         for nf in normalized_files:
-            abs_nf = os.path.abspath(nf).replace("\", "/")
-            lf.write(f"file '{abs_nf}'
-")
+            abs_nf = os.path.abspath(nf).replace("\\", "/")
+            lf.write(f"file '{abs_nf}'\n")
 
     subprocess.run(
         [
@@ -876,13 +874,13 @@ def _get_highlight_color(token: str, default_fill=(15, 23, 42, 255)):
     if not t_clean:
         return default_fill
     if re.search(r"(?:\d+|[০-৯]+)", t_clean):
-        return (22, 163, 74, 255)  # #16A34A Green for numbers/dates/fees
+        return (22, 163, 74, 255)
     for rw in RED_HIGHLIGHT_WORDS:
         if rw in t_clean:
-            return (220, 38, 38, 255)  # #DC2626 Red for warnings/restrictions
+            return (220, 38, 38, 255)
     for gw in GREEN_HIGHLIGHT_WORDS:
         if gw in t_clean:
-            return (22, 163, 74, 255)  # #16A34A Green for positive/key terms
+            return (22, 163, 74, 255)
     return default_fill
 
 
@@ -1448,7 +1446,7 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
 def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: int = 9):
     safe_dur = max(1, int(duration))
     total_frames = max(1, safe_dur * FPS)
-    zoom_expr = f"min(1.09\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
+    zoom_expr = f"min(1.09\\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
     x_expr = "iw/2-(iw/zoom/2)"
     y_expr = "ih/2-(ih/zoom/2)"
 
@@ -1501,7 +1499,7 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
             return
 
         max_scroll_y = max(0, ih - VIDEO_HEIGHT)
-        scroll_expr = f"min({max_scroll_y}\,{max_scroll_y}*(on/{max(1, total_frames - 1)}))"
+        scroll_expr = f"min({max_scroll_y}\\,{max_scroll_y}*(on/{max(1, total_frames - 1)}))"
         subprocess.run(
             [
                 "ffmpeg", "-y", "-threads", "2", "-loop", "1", "-i", tall_framed_png,
@@ -1535,7 +1533,7 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
 
         query_terms = set()
         for src in (title, keywords, script[:400]):
-            for tok in re.findall(r"[ঀ-৿]{2,}|[A-Za-z0-9]{3,}", str(src or "").lower()):
+            for tok in re.findall(r"[\u0980-\u09ff]{2,}|[A-Za-z0-9]{3,}", str(src or "").lower()):
                 if tok not in {"homebdinfo", "www", "com", "https", "http", "ভিডিও", "গাইড", "নিয়ম"}:
                     query_terms.add(tok)
 
@@ -1809,7 +1807,7 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
     for cl in clauses:
         if _is_intro_or_salam_only(cl):
             continue
-        norm_key = re.sub(r"[^\wঀ-৿]+", "", cl.lower())
+        norm_key = re.sub(r"[^\w\u0980-\u09ff]+", "", cl.lower())
         if not norm_key or norm_key in seen_norm:
             continue
         seen_norm.add(norm_key)
@@ -1883,7 +1881,7 @@ def create_dynamic_topic_graphic_clip(
             sp = re.sub(r"https?://\S+", "", strip_visual_stage_directions(p)).strip()
             if _is_intro_or_salam_only(sp):
                 continue
-            pkey = re.sub(r"[^\wঀ-৿]+", "", sp.lower())
+            pkey = re.sub(r"[^\w\u0980-\u09ff]+", "", sp.lower())
             if not pkey or pkey in seen_pt:
                 continue
             seen_pt.add(pkey)
@@ -2070,8 +2068,8 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 # 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY (ZERO BLACK SCREEN)
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
-    abs_p = os.path.abspath(path_str).replace("\", "/")
-    return abs_p.replace("'", "'\''")
+    abs_p = os.path.abspath(path_str).replace("\\", "/")
+    return abs_p.replace("'", "'\\''")
 
 
 def _create_blank_subtitle_mov(out_mov: str, duration: float):
@@ -2136,12 +2134,9 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     concat_file = os.path.join(sub_dir, "sub_concat.txt")
     with open(concat_file, "w", encoding="utf-8") as f:
         for img_path, dur in valid_entries:
-            f.write(f"file '{_escape_concat_path(img_path)}'
-")
-            f.write(f"duration {dur:.3f}
-")
-        f.write(f"file '{_escape_concat_path(valid_entries[-1][0])}'
-")
+            f.write(f"file '{_escape_concat_path(img_path)}'\n")
+            f.write(f"duration {dur:.3f}\n")
+        f.write(f"file '{_escape_concat_path(valid_entries[-1][0])}'\n")
 
     sub_mov = os.path.join(work_dir, "kinetic_track_16x9.mov")
     try:
@@ -2219,8 +2214,7 @@ def _build_base_visual_layer(
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as cf:
         for cpath in timeline_clips:
-            cf.write(f"file '{_escape_concat_path(cpath)}'
-")
+            cf.write(f"file '{_escape_concat_path(cpath)}'\n")
 
     subprocess.run(
         [
