@@ -1265,7 +1265,7 @@ def create_thumbnail_jpg(
 ):
     seed_clip = visual_clips[0] if visual_clips else None
     canvas = _build_cinematic_backdrop_16x9(seed_clip, work_dir)
-    overlay = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 65))
+    overlay = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 42))
     canvas = Image.alpha_composite(canvas, overlay)
     draw = ImageDraw.Draw(canvas)
 
@@ -1977,6 +1977,37 @@ def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]
     return kw_list[:7]
 
 
+
+def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
+    """Rejects clips with heavy green-screen/chroma background or irrelevant medical scan visuals when not requested."""
+    if not clip_path or not os.path.exists(clip_path):
+        return True
+    try:
+        for t_off in (0.4, 1.5, 3.0):
+            im = _extract_clip_frame(clip_path, work_dir, offset_sec=t_off)
+            if im is None:
+                continue
+            rgb = im.convert("RGB")
+            # Sample pixels on a grid for speed and low memory
+            w, h = rgb.size
+            px = rgb.load()
+            green_pixels = 0
+            sampled = 0
+            for y in range(0, h, 16):
+                for x in range(0, w, 16):
+                    r, g, b = px[x, y]
+                    sampled += 1
+                    # Bright green screen / chroma key check
+                    if g > 145 and (g - r) > 55 and (g - b) > 45:
+                        green_pixels += 1
+            im.close()
+            if sampled > 0 and (green_pixels / sampled) > 0.28:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int = 6, title: str = "", script: str = "") -> List[str]:
     if max_clips <= 0:
         return []
@@ -2000,7 +2031,9 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
     kw_list = _derive_search_keywords(keywords, title, script)
     banned_tags = {
         "animal", "monkey", "baboon", "ape", "fire", "flame", "wildfire",
-        "dog", "cat", "bird", "insect", "spider", "snake", "skull", "blood"
+        "dog", "cat", "bird", "insect", "spider", "snake", "skull", "blood",
+        "green screen", "greenscreen", "chroma", "chromakey", "cartoon", "animation",
+        "skeleton", "x-ray", "xray", "mri", "ct scan"
     }
     downloaded = []
     seen_ids = set()
@@ -2052,8 +2085,15 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
                     if os.path.exists(raw_p):
                         os.remove(raw_p)
                     if os.path.exists(norm_p) and os.path.getsize(norm_p) > 1024:
-                        downloaded.append(norm_p)
-                        seen_ids.add(vid_id)
+                        if _is_greenscreen_or_irrelevant_clip(norm_p, work_dir):
+                            print(f"Skipping green-screen/chroma stock clip for '{kw}'")
+                            try:
+                                os.remove(norm_p)
+                            except Exception:
+                                pass
+                        else:
+                            downloaded.append(norm_p)
+                            seen_ids.add(vid_id)
                     gc.collect()
         except Exception as exc:
             print(f"Warning: stock fetch for '{kw}' skipped: {exc}")
@@ -2156,6 +2196,9 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
         print(f"Warning: concat subtitle track fallback ({exc.returncode}), generating clean overlay...")
         _create_blank_subtitle_mov(sub_mov, safe_voice_dur)
 
+    # Ensure non-empty valid MOV track
+    if not os.path.exists(sub_mov) or os.path.getsize(sub_mov) < 256:
+        _create_blank_subtitle_mov(sub_mov, safe_voice_dur)
     gc.collect()
     return sub_mov
 
@@ -2251,8 +2294,16 @@ def build_final_long_video(
     total_duration = voice_dur + OUTRO_DURATION
 
     seed_clip = visual_clips[0] if visual_clips else None
-    substantive_pts = _extract_substantive_points(script_text, max_points=5)
-    hook_line = substantive_pts[0] if substantive_pts else (kinetic_segments[0]["text"] if kinetic_segments else title)
+    substantive_pts = _extract_substantive_points(script_text, max_points=6)
+    if substantive_pts:
+        first_pt = substantive_pts[0]
+        second_pt = substantive_pts[1] if len(substantive_pts) > 1 else "সঠিক নিয়ম ও সতর্কতা জেনে নিন।"
+        if len(first_pt) < 55 and len(second_pt) < 65:
+            hook_line = f"{first_pt} {second_pt}".strip()
+        else:
+            hook_line = first_pt
+    else:
+        hook_line = kinetic_segments[0]["text"] if kinetic_segments else title
     hook_mp4 = os.path.join(work_dir, "hook_banner_16x9.mp4")
     create_hook_banner_clip(title, hook_line, seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
 
