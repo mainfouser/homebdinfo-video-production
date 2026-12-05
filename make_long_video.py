@@ -1939,22 +1939,20 @@ def create_dynamic_topic_graphic_clip(
         )
 
         clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
-        bn_badge = find_font(BENGALI_FONT_PATHS, 23)
-        en_badge = find_font(LATIN_FONT_PATHS, 23)
-        badge_label = f"{BRAND_NAME}  •  {clean_head}"
+        bn_badge = find_font(BENGALI_FONT_PATHS, 22)
+        en_badge = find_font(LATIN_FONT_PATHS, 22)
+        badge_label = f"{BRAND_NAME_EN}  •  মূল পয়েন্ট {clip_idx + 1}"
         bw_t = measure_mixed_text_width(draw, badge_label, bn_badge, en_badge)
-        badge_w = min(VIDEO_WIDTH - 220, max(360, bw_t + 60))
-        badge_h = 42
+        badge_w = max(280, bw_t + 56)
+        badge_h = 40
         bx0 = (VIDEO_WIDTH - badge_w) // 2
         by0 = card_y0 - (badge_h // 2)
-        draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=21, fill=(15, 23, 42, 255))
-        badge_disp = badge_label if bw_t + 60 <= badge_w else f"{BRAND_NAME}  •  গুরুত্বপূর্ণ নির্দেশনা"
-        bw_disp = measure_mixed_text_width(draw, badge_disp, bn_badge, en_badge)
-        render_mixed_text_line(draw, bx0 + (badge_w - bw_disp) // 2, by0 + 7, badge_disp, bn_badge, en_badge, fill=(255, 255, 255, 255))
+        draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=20, fill=(15, 23, 42, 255))
+        render_mixed_text_line(draw, bx0 + (badge_w - bw_t) // 2, by0 + 7, badge_label, bn_badge, en_badge, fill=(255, 255, 255, 255))
 
-        bn_h = find_font(BENGALI_FONT_PATHS, 46)
-        en_h = find_font(LATIN_FONT_PATHS, 42)
-        h_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, card_x1 - card_x0 - 140)[:2]
+        bn_h = find_font(BENGALI_FONT_PATHS, 48)
+        en_h = find_font(LATIN_FONT_PATHS, 44)
+        h_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, card_x1 - card_x0 - 140)[:1]
 
         cur_y = card_y0 + 48
         for hl in h_lines:
@@ -2686,14 +2684,14 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.22, BGM_VOICE_VOLUME) if effective_bgm_path == BGM_FILE else 1.6
-        outro_vol = max(0.32, BGM_OUTRO_VOLUME) if effective_bgm_path == BGM_FILE else 2.2
+        body_vol = max(0.28, BGM_VOICE_VOLUME) if effective_bgm_path == BGM_FILE else 2.8
+        outro_vol = max(0.40, BGM_OUTRO_VOLUME) if effective_bgm_path == BGM_FILE else 3.6
         f_parts.extend([
-            f"[{bgm_idx}:a]atrim=0:{voice_dur:.2f},highpass=f=110,lowpass=f=2500,volume={body_vol:.3f},afade=t=in:st=0:d=0.7[bgm_body]",
-            f"[{bgm_idx}:a]atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
+            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2600,volume={body_vol:.3f},afade=t=in:st=0:d=0.6[bgm_body]",
+            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2900,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[bgm_body][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
-            f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[v_pad]",
-            f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.15 0.85':dropout_transition=2,volume=1.08[a_final]",
+            f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f}[v_pad]",
+            f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.0 1.0':dropout_transition=0:normalize=0,volume=1.05[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
