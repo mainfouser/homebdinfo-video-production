@@ -1311,6 +1311,151 @@ def create_hook_banner_clip(
     gc.collect()
 
 
+def create_thumbnail_motion_clip(
+    title: str,
+    visual_clips: List[str],
+    out_mp4: str,
+    work_dir: str,
+    duration: float = 4.0,
+):
+    safe_dur = max(1.5, float(duration))
+    n_frames = max(1, int(round(safe_dur * FPS)))
+    thumb_frames_dir = os.path.join(work_dir, "thumb_motion_frames")
+    os.makedirs(thumb_frames_dir, exist_ok=True)
+
+    seed_clip = visual_clips[0] if visual_clips else None
+    base_bg = _build_cinematic_backdrop_16x9(seed_clip, work_dir)
+    scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 58))
+    backdrop = Image.alpha_composite(base_bg, scrim)
+    base_bg.close()
+    scrim.close()
+
+    logo_img = None
+    if os.path.exists(LOGO_FILE):
+        try:
+            raw_logo = Image.open(LOGO_FILE).convert("RGBA")
+            lw = 112
+            lh = int(raw_logo.height * (lw / raw_logo.width))
+            logo_img = raw_logo.resize((lw, lh), Image.Resampling.LANCZOS)
+            raw_logo.close()
+        except Exception:
+            logo_img = None
+
+    clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
+    bn_t = find_font(BENGALI_FONT_PATHS, 62)
+    en_t = find_font(LATIN_FONT_PATHS, 56)
+    bn_p = find_font(BENGALI_FONT_PATHS, 25)
+    en_p = find_font(LATIN_FONT_PATHS, 25)
+    bn_sub = find_font(BENGALI_FONT_PATHS, 30)
+    en_sub = find_font(LATIN_FONT_PATHS, 28)
+
+    probe_draw = ImageDraw.Draw(backdrop)
+    lines = wrap_text_by_pixel(probe_draw, clean_title, bn_t, en_t, VIDEO_WIDTH - 280)[:3]
+    sub_line = f"{BRAND_NAME} • ব্যবহারিক গাইড ও করণীয়"
+
+    line_h = 86
+    box_pad_y = 40
+    box_h = len(lines) * line_h + box_pad_y * 2 + 48
+    box_y0 = max(220, (VIDEO_HEIGHT - box_h) // 2 + 10)
+    box_y1 = box_y0 + box_h
+
+    for f_idx in range(n_frames):
+        t_sec = f_idx / FPS
+        e_card = _smooth_ease_out(min(1.0, t_sec / 0.35))
+        e_txt = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.12) / 0.40)))
+        pulse = 0.5 + 0.5 * math.sin(2.0 * math.pi * (t_sec / max(1.0, safe_dur)))
+
+        y_off = int((1.0 - e_card) * 24)
+        frame = backdrop.copy()
+        draw = ImageDraw.Draw(frame)
+
+        # Cinematic subtle light beam sweep
+        beam_x = int(-320 + ((VIDEO_WIDTH + 640) * (t_sec / safe_dur)))
+        beam = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
+        bdraw = ImageDraw.Draw(beam)
+        bdraw.polygon(
+            [(beam_x, 0), (beam_x + 220, 0), (beam_x + 80, VIDEO_HEIGHT), (beam_x - 140, VIDEO_HEIGHT)],
+            fill=(255, 255, 255, 36),
+        )
+        beam = beam.filter(ImageFilter.GaussianBlur(radius=24))
+        frame = Image.alpha_composite(frame, beam)
+        beam.close()
+
+        # Brand logo & top pill
+        if logo_img is not None:
+            lw, lh = logo_img.size
+            frame = _draw_soft_drop_shadow(frame, 76, 54, 76 + lw + 22, 54 + lh + 22, radius=70, offset_y=8, shadow_alpha=35)
+            draw = ImageDraw.Draw(frame)
+            draw.ellipse([76, 54, 76 + lw + 22, 54 + lh + 22], fill=(255, 255, 255, 252), outline=(226, 232, 240, 255), width=2)
+            frame.paste(logo_img, (87, 65), logo_img)
+
+        pw_txt = measure_mixed_text_width(draw, BRAND_NAME_EN, bn_p, en_p)
+        pill_w, pill_h = max(310, pw_txt + 60), 50
+        px0 = VIDEO_WIDTH - pill_w - 72
+        py0 = 84
+        draw.rounded_rectangle([px0, py0, px0 + pill_w, py0 + pill_h], radius=25, fill=(15, 23, 42, 255))
+        render_mixed_text_line(draw, px0 + (pill_w - pw_txt) // 2, py0 + 10, BRAND_NAME_EN, bn_p, en_p, fill=(255, 255, 255, 255))
+
+        # Main motion graphic card
+        frame = _draw_soft_drop_shadow(frame, 76, box_y0 + y_off, VIDEO_WIDTH - 76, box_y1 + y_off, radius=34, offset_y=14, shadow_alpha=44)
+        draw = ImageDraw.Draw(frame)
+        draw.rounded_rectangle(
+            [76, box_y0 + y_off, VIDEO_WIDTH - 76, box_y1 + y_off],
+            radius=34,
+            fill=(255, 255, 255, 250),
+            outline=(226, 232, 240, 255),
+            width=2,
+        )
+
+        # Animated top accent line inside thumbnail card
+        acc_full_w = VIDEO_WIDTH - 360
+        acc_active_w = int(acc_full_w * min(1.0, 0.25 + 0.75 * e_txt))
+        acc_x0 = (VIDEO_WIDTH - acc_full_w) // 2
+        acc_y = box_y0 + y_off + 24
+        draw.rounded_rectangle([acc_x0, acc_y, acc_x0 + acc_full_w, acc_y + 6], radius=3, fill=(226, 232, 240, 255))
+        acc_col = (22, 163, 74, int(210 + 45 * pulse))
+        draw.rounded_rectangle([acc_x0, acc_y, acc_x0 + acc_active_w, acc_y + 6], radius=3, fill=acc_col)
+
+        cur_y = box_y0 + y_off + 46 + int((1.0 - e_txt) * 12)
+        for idx, ln in enumerate(lines):
+            lw = measure_mixed_text_width(draw, ln, bn_t, en_t)
+            lx = (VIDEO_WIDTH - lw) // 2
+            render_two_tone_text_line(draw, lx, cur_y, ln, bn_t, en_t, base_fill=(15, 23, 42, 255))
+            cur_y += line_h
+
+        sw = measure_mixed_text_width(draw, sub_line, bn_sub, en_sub)
+        render_two_tone_text_line(draw, (VIDEO_WIDTH - sw) // 2, cur_y + 6, sub_line, bn_sub, en_sub, base_fill=(22, 163, 74, 255))
+
+        fp = os.path.join(thumb_frames_dir, f"tframe_{f_idx:04d}.png")
+        frame.convert("RGB").save(fp, "PNG")
+        del frame, draw
+
+    if logo_img is not None:
+        logo_img.close()
+    backdrop.close()
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-threads", "2",
+            "-framerate", str(FPS),
+            "-i", os.path.join(thumb_frames_dir, "tframe_%04d.png"),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.2f}", out_mp4,
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    for fn in os.listdir(thumb_frames_dir):
+        fp = os.path.join(thumb_frames_dir, fn)
+        if os.path.exists(fp):
+            os.remove(fp)
+    if os.path.exists(thumb_frames_dir):
+        os.rmdir(thumb_frames_dir)
+    gc.collect()
+
+
 def create_thumbnail_jpg(
     title: str,
     visual_clips: List[str],
@@ -1939,22 +2084,11 @@ def create_dynamic_topic_graphic_clip(
         )
 
         clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
-        bn_badge = find_font(BENGALI_FONT_PATHS, 22)
-        en_badge = find_font(LATIN_FONT_PATHS, 22)
-        badge_label = f"{BRAND_NAME_EN}  •  মূল পয়েন্ট {clip_idx + 1}"
-        bw_t = measure_mixed_text_width(draw, badge_label, bn_badge, en_badge)
-        badge_w = max(280, bw_t + 56)
-        badge_h = 40
-        bx0 = (VIDEO_WIDTH - badge_w) // 2
-        by0 = card_y0 - (badge_h // 2)
-        draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=20, fill=(15, 23, 42, 255))
-        render_mixed_text_line(draw, bx0 + (badge_w - bw_t) // 2, by0 + 7, badge_label, bn_badge, en_badge, fill=(255, 255, 255, 255))
-
-        bn_h = find_font(BENGALI_FONT_PATHS, 48)
-        en_h = find_font(LATIN_FONT_PATHS, 44)
+        bn_h = find_font(BENGALI_FONT_PATHS, 50)
+        en_h = find_font(LATIN_FONT_PATHS, 46)
         h_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, card_x1 - card_x0 - 140)[:1]
 
-        cur_y = card_y0 + 48
+        cur_y = card_y0 + 52
         for hl in h_lines:
             hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
             render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(15, 23, 42, 255))
@@ -2608,13 +2742,17 @@ def build_final_long_video(
     )
     gc.collect()
 
+    thumb_motion_mp4 = os.path.join(work_dir, "thumbnail_motion_16x9.mp4")
+    cover_dur = min(COVER_DURATION, total_duration)
+    create_thumbnail_motion_clip(title, visual_clips, thumb_motion_mp4, work_dir, duration=cover_dur)
+
     final_inputs = [
         "-i", base_mp4,
         "-i", voice_wav,
         "-loop", "1", "-t", f"{total_duration:.2f}", "-i", watermark_png,
         "-i", sub_mov,
         "-i", outro_mp4,
-        "-loop", "1", "-t", f"{COVER_DURATION:.2f}", "-i", thumbnail_jpg,
+        "-i", thumb_motion_mp4,
     ]
     effective_bgm_path = BGM_FILE if os.path.exists(BGM_FILE) else ""
     if not effective_bgm_path:
@@ -2678,17 +2816,17 @@ def build_final_long_video(
         f"[3:v]scale=1760:176,format=rgba[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:828:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
         f"[v_sub]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
         f"[v_prog][4:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
-        f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}[thumb_cover]",
-        f"[v_outro][thumb_cover]overlay=0:0:enable='between(t,0,{COVER_DURATION:.2f})'[v_final]",
+        f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[thumb_cover]",
+        f"[v_outro][thumb_cover]overlay=0:0:enable='between(t,0,{cover_dur:.2f})'[v_final]",
     ]
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.28, BGM_VOICE_VOLUME) if effective_bgm_path == BGM_FILE else 2.8
-        outro_vol = max(0.40, BGM_OUTRO_VOLUME) if effective_bgm_path == BGM_FILE else 3.6
+        body_vol = max(0.45, BGM_VOICE_VOLUME * 3.8) if effective_bgm_path == BGM_FILE else 6.5
+        outro_vol = max(0.65, BGM_OUTRO_VOLUME * 3.8) if effective_bgm_path == BGM_FILE else 8.5
         f_parts.extend([
-            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2600,volume={body_vol:.3f},afade=t=in:st=0:d=0.6[bgm_body]",
-            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2900,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
+            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
+            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=3000,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[bgm_body][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f}[v_pad]",
             f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.0 1.0':dropout_transition=0:normalize=0,volume=1.05[a_final]",
