@@ -1843,7 +1843,7 @@ def create_dynamic_topic_graphic_clip(
 
         bn_badge = find_font(BENGALI_FONT_PATHS, 23)
         en_badge = find_font(LATIN_FONT_PATHS, 23)
-        badge_label = f"মূল পয়েন্ট #{clip_idx + 1} • {BRAND_NAME_EN}"
+        badge_label = f"মূল পয়েন্ট #{clip_idx + 1}"
         bw_t = measure_mixed_text_width(draw, badge_label, bn_badge, en_badge)
         badge_w = max(300, bw_t + 54)
         badge_h = 42
@@ -2148,7 +2148,6 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
 
     raw_items.sort(key=lambda x: x[0])
 
-    # Normalize timeline so there are no gaps or overlapping times across voice_dur
     timeline_slots = []
     cursor = 0.0
     for st, en, kp in raw_items:
@@ -2169,56 +2168,47 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     if not timeline_slots:
         timeline_slots = [(blank_png, round(safe_voice_dur, 3))]
 
-    # Render each slot as a small video segment and concat with stream copy for rock-solid timing
-    part_videos = []
+    # Encode true RGBA stream (qtrle / png in mov) so alpha channel is preserved with zero colorkey loss
+    part_movs = []
     for s_idx, (img_p, dur_s) in enumerate(timeline_slots):
-        part_mp4 = os.path.join(sub_dir, f"part_{s_idx:04d}.mp4")
+        part_mov = os.path.join(sub_dir, f"part_{s_idx:04d}.mov")
         subprocess.run(
             [
                 "ffmpeg", "-y", "-threads", "2",
                 "-loop", "1", "-i", img_p,
-                "-vf", "scale=1760:176,format=yuv420p",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-                "-r", str(FPS), "-t", f"{dur_s:.3f}", part_mp4,
+                "-vf", "scale=1760:176,format=rgba",
+                "-c:v", "qtrle", "-pix_fmt", "argb",
+                "-r", "15", "-t", f"{dur_s:.3f}", part_mov,
             ],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        if os.path.exists(part_mp4) and os.path.getsize(part_mp4) > 256:
-            part_videos.append(part_mp4)
+        if os.path.exists(part_mov) and os.path.getsize(part_mov) > 256:
+            part_movs.append(part_mov)
 
-    sub_track_mp4 = os.path.join(work_dir, "kinetic_track_16x9.mp4")
-    if part_videos:
+    sub_track_mov = os.path.join(work_dir, "kinetic_track_16x9.mov")
+    if part_movs:
         list_p = os.path.join(sub_dir, "parts_concat.txt")
         with open(list_p, "w", encoding="utf-8") as lf:
-            for pv in part_videos:
-                lf.write(f"file '{_escape_concat_path(pv)}'\n")
+            for pm in part_movs:
+                lf.write(f"file '{_escape_concat_path(pm)}'\n")
         subprocess.run(
             [
                 "ffmpeg", "-y", "-threads", "2",
                 "-f", "concat", "-safe", "0", "-i", list_p,
-                "-c:v", "copy", "-t", f"{safe_voice_dur:.3f}", sub_track_mp4,
+                "-c:v", "copy", "-t", f"{safe_voice_dur:.3f}", sub_track_mov,
             ],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
 
-    if not os.path.exists(sub_track_mp4) or os.path.getsize(sub_track_mp4) < 256:
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-threads", "2",
-                "-f", "lavfi", "-i", f"color=c=black:s=1760x176:r={FPS}:d={safe_voice_dur:.3f}",
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", sub_track_mp4,
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    if not os.path.exists(sub_track_mov) or os.path.getsize(sub_track_mov) < 256:
+        _create_blank_subtitle_mov(sub_track_mov, safe_voice_dur)
 
     gc.collect()
-    return sub_track_mp4
+    return sub_track_mov
 
 
 def _build_base_visual_layer(
@@ -2363,7 +2353,7 @@ def build_final_long_video(
     f_parts = [
         f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,tpad=stop_mode=clone:stop_duration={OUTRO_DURATION:.2f}[v_base]",
         f"[v_base][2:v]overlay=W-w-36:32:enable='between(t,0,{voice_dur:.2f})'[v_wm]",
-        f"[3:v]scale=1760:176,format=rgba,colorkey=black:0.12:0.05[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:856:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
+        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:810:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
         f"[v_sub]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
         f"[v_prog][4:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
         f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}[thumb_cover]",
