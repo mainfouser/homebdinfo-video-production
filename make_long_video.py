@@ -1134,33 +1134,30 @@ def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
         img.save(out_path, "PNG")
         return
 
-    font_size = 38 if is_hook else 35
+    font_size = 40 if is_hook else 37
     if len(clean_sub) > 54:
-        font_size = 31
+        font_size = 33
 
     bn_font = find_font(BENGALI_FONT_PATHS, font_size)
     en_font = find_font(LATIN_FONT_PATHS, font_size - 1)
     lines = wrap_text_by_pixel(draw, clean_sub, bn_font, en_font, 1580)[:2]
 
-    line_h = font_size + 13
+    line_h = font_size + 14
     total_h = len(lines) * line_h
     start_y = (canvas_h - total_h) // 2
     max_line_w = max((measure_mixed_text_width(draw, ln, bn_font, en_font) for ln in lines), default=480)
-    pad_x, pad_y = 38, 12
+    pad_x, pad_y = 42, 14
 
     box_x0 = max(24, (canvas_w - max_line_w) // 2 - pad_x)
     box_x1 = min(canvas_w - 24, (canvas_w + max_line_w) // 2 + pad_x)
-    box_y0 = max(8, start_y - pad_y)
-    box_y1 = min(canvas_h - 8, start_y + total_h + pad_y - 2)
+    box_y0 = max(6, start_y - pad_y)
+    box_y1 = min(canvas_h - 6, start_y + total_h + pad_y - 2)
 
-    img = _draw_soft_drop_shadow(img, box_x0, box_y0, box_x1, box_y1, radius=24, offset_y=6, shadow_alpha=24)
-    draw = ImageDraw.Draw(img)
-
-    border_col = (22, 163, 74, 150) if is_hook else (15, 23, 42, 48)
+    border_col = (74, 222, 128, 220) if is_hook else (255, 255, 255, 70)
     draw.rounded_rectangle(
         [box_x0, box_y0, box_x1, box_y1],
         radius=24,
-        fill=(255, 255, 255, 224),
+        fill=(15, 23, 42, 228),
         outline=border_col,
         width=2,
     )
@@ -1171,9 +1168,9 @@ def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
         ly = start_y + i * line_h
         render_two_tone_text_line(
             draw, lx, ly, ln, bn_font, en_font,
-            base_fill=(15, 23, 42, 245),
+            base_fill=(255, 255, 255, 255),
             stroke_width=1,
-            stroke_fill=(255, 255, 255, 220),
+            stroke_fill=(15, 23, 42, 220),
         )
 
     img.save(out_path, "PNG")
@@ -2625,23 +2622,50 @@ def build_final_long_video(
     if not effective_bgm_path:
         synth_bgm = os.path.join(work_dir, "soft_ambient_bgm.wav")
         try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-threads", "2",
-                    "-f", "lavfi", "-i", f"sine=frequency=196:sample_rate=44100:duration={total_duration + 1.0:.2f}",
-                    "-f", "lavfi", "-i", f"sine=frequency=293.66:sample_rate=44100:duration={total_duration + 1.0:.2f}",
-                    "-filter_complex",
-                    "[0:a]volume=0.045,lowpass=f=420[a0];"
-                    "[1:a]volume=0.025,lowpass=f=600[a1];"
-                    "[a0][a1]amix=inputs=2:duration=shortest,tremolo=f=0.25:d=0.35,aformat=sample_fmts=fltp:channel_layouts=stereo",
-                    "-t", f"{total_duration + 1.0:.2f}", synth_bgm,
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if os.path.exists(synth_bgm) and os.path.getsize(synth_bgm) > 1024:
-                effective_bgm_path = synth_bgm
+            chord_notes = [
+                (261.63, 329.63, 392.00),
+                (220.00, 261.63, 329.63),
+                (174.61, 220.00, 261.63),
+                (196.00, 246.94, 293.66),
+            ]
+            bar_dur = 4.0
+            total_bars = max(2, int(math.ceil((total_duration + 1.5) / bar_dur)))
+            bar_wavs = []
+            for b_i in range(total_bars):
+                n1, n2, n3 = chord_notes[b_i % len(chord_notes)]
+                shift = 1.0 + (0.015 * ((b_i // 4) % 3))
+                f1, f2, f3 = n1 * shift, n2 * shift, n3 * shift
+                bw = os.path.join(work_dir, f"bgm_bar_{b_i:03d}.wav")
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-threads", "2",
+                        "-f", "lavfi", "-i", f"sine=frequency={f1:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
+                        "-f", "lavfi", "-i", f"sine=frequency={f2:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
+                        "-f", "lavfi", "-i", f"sine=frequency={f3:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
+                        "-filter_complex",
+                        f"[0:a]volume=0.032,lowpass=f=750,afade=t=in:st=0:d=0.8,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v1];"
+                        f"[1:a]volume=0.022,lowpass=f=900,afade=t=in:st=0.2:d=0.9,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v2];"
+                        f"[2:a]volume=0.016,lowpass=f=1100,afade=t=in:st=0.4:d=1.0,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v3];"
+                        "[v1][v2][v3]amix=inputs=3:duration=shortest,aformat=sample_fmts=fltp:channel_layouts=stereo",
+                        "-t", f"{bar_dur:.2f}", bw,
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if os.path.exists(bw) and os.path.getsize(bw) > 44:
+                    bar_wavs.append(bw)
+
+            if bar_wavs:
+                _concat_wav_files_via_list(bar_wavs, synth_bgm, work_dir)
+                for bw in bar_wavs:
+                    if os.path.exists(bw):
+                        try:
+                            os.remove(bw)
+                        except Exception:
+                            pass
+                if os.path.exists(synth_bgm) and os.path.getsize(synth_bgm) > 1024:
+                    effective_bgm_path = synth_bgm
         except Exception:
             effective_bgm_path = ""
 
