@@ -395,7 +395,15 @@ def upload_video_to_github_release(video_path: Path, topic_id: str, title: str) 
     }
 
 
-def send_telegram_4_button_review(topic_id: str, title: str, word_count: int, duration_sec: float, video_url: str, release_url: str) -> str:
+def send_telegram_4_button_review(
+    topic_id: str,
+    title: str,
+    word_count: int,
+    duration_sec: float,
+    video_url: str,
+    release_url: str,
+    video_path: Path | None = None,
+) -> str:
     bot_token = get_env_any("TELEGRAM_BOT_TOKEN", required=False)
     chat_id = get_env_any("TELEGRAM_CHAT_ID", required=False)
     if not bot_token or not chat_id:
@@ -429,6 +437,86 @@ def send_telegram_4_button_review(topic_id: str, title: str, word_count: int, du
         ]
     }
 
+    # Telegram Bot API sendVideo supports up to 50 MB direct upload with built-in inline video player;
+    # if larger than 49.5 MB, compress automatically so it stays playable inside Telegram player
+    if video_path and video_path.exists() and video_path.is_file():
+        file_size_mb = video_path.stat().st_size / (1024 * 1024)
+        upload_candidate = video_path
+        compressed_path: Path | None = None
+
+        if file_size_mb > 49.5:
+            log_msg(f"Video size is {file_size_mb:.2f} MB (> 49.5 MB). Compressing for inline Telegram player...", "WARN")
+            target_duration = max(float(duration_sec or 60.0), 10.0)
+            # Reserve audio ~64 kbps and aim for ~44 MB total size
+            target_total_bitrate_kbps = max(int((44.0 * 8 * 1024) / target_duration), 180)
+            audio_bitrate_kbps = 64
+            video_bitrate_kbps = max(target_total_bitrate_kbps - audio_bitrate_kbps, 120)
+            compressed_path = video_path.parent / f"tg_preview_{video_path.name}"
+            rc, _, err = run_cmd([
+                "ffmpeg", "-y",
+                "-i", str(video_path),
+                "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+                "-c:v", "libx264", "-preset", "fast",
+                "-b:v", f"{video_bitrate_kbps}k",
+                "-maxrate", f"{int(video_bitrate_kbps * 1.2)}k",
+                "-bufsize", f"{int(video_bitrate_kbps * 2)}k",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", f"{audio_bitrate_kbps}k",
+                "-movflags", "+faststart",
+                str(compressed_path),
+            ])
+            if rc == 0 and compressed_path.exists():
+                comp_mb = compressed_path.stat().st_size / (1024 * 1024)
+                log_msg(f"Compressed Telegram preview size: {comp_mb:.2f} MB")
+                if comp_mb <= 49.5:
+                    upload_candidate = compressed_path
+                else:
+                    log_msg(f"Compressed preview still {comp_mb:.2f} MB (> 49.5 MB); trying sendVideo anyway.", "WARN")
+                    upload_candidate = compressed_path
+            else:
+                log_msg(f"Compression failed ({err[:200]}). Trying direct sendVideo.", "WARN")
+
+        if upload_candidate.exists():
+            log_msg(f"Sending playable video ({file_size_mb:.2f} MB) via Telegram sendVideo...")
+            with upload_candidate.open("rb") as vf:
+                v_resp = requests.post(
+                    f"https://api.telegram.org/bot{bot_token}/sendVideo",
+                    data={
+                        "chat_id": chat_id,
+                        "caption": caption[:1024],
+                        "parse_mode": "HTML",
+                        "width": "1280",
+                        "height": "720",
+                        "duration": str(int(duration_sec)),
+                        "supports_streaming": "true",
+                        "reply_markup": json.dumps(reply_markup),
+                    },
+                    files={"video": (upload_candidate.name, vf, "video/mp4")},
+                    timeout=300,
+                )
+            if v_resp.status_code == 200:
+                v_data = v_resp.json()
+                if v_data.get("ok") and v_data.get("result"):
+                    msg_id = str(v_data["result"].get("message_id", ""))
+                    # If caption was truncated over 1024 chars, send full details in a clean follow-up reply
+                    if len(caption) > 1024:
+                        requests.post(
+                            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                            json={
+                                "chat_id": chat_id,
+                                "text": caption[:4000],
+                                "parse_mode": "HTML",
+                                "disable_web_page_preview": True,
+                                "reply_to_message_id": int(msg_id) if msg_id.isdigit() else None,
+                            },
+                            timeout=30,
+                        )
+                    return msg_id
+            log_msg(f"Telegram sendVideo returned {v_resp.status_code}: {v_resp.text[:300]}; falling back to sendMessage.", "WARN")
+        else:
+            log_msg(f"Video file missing for {topic_id}; sending link message.", "WARN")
+
+    # Fallback: send detailed message with link preview enabled so Telegram shows playable preview when supported
     resp = requests.post(
         f"https://api.telegram.org/bot{bot_token}/sendMessage",
         json={
@@ -516,6 +604,7 @@ def process_single_job(
             duration_sec=duration_sec,
             video_url=gh_res["video_url"],
             release_url=gh_res["release_url"],
+            video_path=mp4_path,
         )
 
         upsert_row_by_topic_id(ws_prod, topic_id, [
