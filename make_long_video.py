@@ -1243,14 +1243,7 @@ def create_hook_banner_clip(
             fill=(220, 38, 38, 255),
         )
 
-        badge_txt = f"হুক • কেন এখনই জানা জরুরি — {BRAND_NAME_EN}"
-        bw_txt = measure_mixed_text_width(draw, badge_txt, bn_badge, en_badge)
-        badge_w = max(380, bw_txt + 64)
-        badge_h = 46
-        bx0 = (VIDEO_WIDTH - badge_w) // 2
-        by0 = card_y0 + y_shift - (badge_h // 2)
-        draw.rounded_rectangle([bx0, by0, bx0 + badge_w, by0 + badge_h], radius=23, fill=(220, 38, 38, 255))
-        render_mixed_text_line(draw, bx0 + (badge_w - bw_txt) // 2, by0 + 8, badge_txt, bn_badge, en_badge, fill=(255, 255, 255, 255))
+
 
         cur_y = card_y0 + y_shift + 52 + int((1.0 - e_title) * 14)
         for ln in t_lines:
@@ -1273,14 +1266,7 @@ def create_hook_banner_clip(
             render_two_tone_text_line(draw, hook_row_x + 4, cur_y, hl, bn_h, en_h, base_fill=(30, 41, 59, 255))
             cur_y += 54
 
-        slogan_txt = "সঠিক তথ্য, সহজ জীবন"
-        sw_txt = measure_mixed_text_width(draw, slogan_txt, bn_tag, en_tag)
-        draw.rounded_rectangle(
-            [(VIDEO_WIDTH - sw_txt) // 2 - 22, card_y1 + y_shift + 14, (VIDEO_WIDTH + sw_txt) // 2 + 22, card_y1 + y_shift + 54],
-            radius=18,
-            fill=(255, 255, 255, 215),
-        )
-        render_mixed_text_line(draw, (VIDEO_WIDTH - sw_txt) // 2, card_y1 + y_shift + 18, slogan_txt, bn_tag, en_tag, fill=(22, 163, 74, 255))
+
 
         fp = os.path.join(hook_frames_dir, f"hook_{f_idx:04d}.png")
         frame.convert("RGB").save(fp, "PNG")
@@ -2129,44 +2115,75 @@ def create_cinematic_scene_clip(
     work_dir: str,
     scene_idx: int,
     duration: int = 7,
+    bg_footage_clip: Optional[str] = None,
 ) -> Optional[str]:
     try:
         scene_png = os.path.join(work_dir, f"cinematic_scene_{scene_idx}.png")
         scene_mp4 = os.path.join(work_dir, f"cinematic_scene_{scene_idx}.mp4")
 
-        palettes = [
-            ((15, 23, 42), (20, 83, 45), (22, 163, 74)),
-            ((17, 24, 39), (30, 58, 138), (59, 130, 246)),
-            ((24, 24, 27), (120, 53, 15), (245, 158, 11)),
-            ((15, 23, 42), (88, 28, 135), (168, 85, 247)),
-        ]
+        # 1. Topic-aware dynamic color palettes based on script content
+        domain = _detect_topic_domain(title, focus_text, "")
+        if domain == "land_law":
+            palettes = [
+                ((15, 23, 42), (20, 83, 45), (34, 197, 94)),   # Slate Deep Emerald
+                ((30, 41, 59), (120, 53, 15), (245, 158, 11)), # Deep Slate Amber
+                ((17, 24, 39), (30, 58, 138), (59, 130, 246)), # Dark Navy Royal
+            ]
+        elif domain == "health_family":
+            palettes = [
+                ((15, 23, 42), (13, 148, 136), (45, 212, 191)), # Ocean Teal
+                ((30, 41, 59), (157, 23, 77), (244, 114, 182)), # Rose Crimson
+            ]
+        elif domain == "finance_govt":
+            palettes = [
+                ((15, 23, 42), (30, 58, 138), (96, 165, 250)),  # Financial Blue
+                ((17, 24, 39), (20, 83, 45), (74, 222, 128)),   # Mint Gold
+            ]
+        else:
+            palettes = [
+                ((15, 23, 42), (30, 58, 138), (59, 130, 246)),
+                ((17, 24, 39), (20, 83, 45), (34, 197, 94)),
+                ((24, 24, 27), (120, 53, 15), (245, 158, 11)),
+                ((15, 23, 42), (88, 28, 135), (168, 85, 247)),
+            ]
         c_top, c_bot, c_acc = palettes[scene_idx % len(palettes)]
 
-        img = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (*c_top, 255))
-        draw = ImageDraw.Draw(img)
-        for y in range(0, VIDEO_HEIGHT, 4):
-            t = y / float(VIDEO_HEIGHT)
-            r = int(c_top[0] + (c_bot[0] - c_top[0]) * t)
-            g = int(c_top[1] + (c_bot[1] - c_top[1]) * t)
-            b = int(c_top[2] + (c_bot[2] - c_top[2]) * t)
-            draw.rectangle([0, y, VIDEO_WIDTH, y + 4], fill=(r, g, b, 255))
+        # 2. Rich backdrop layering (seed footage blur or gradient bokeh)
+        if bg_footage_clip and os.path.exists(bg_footage_clip):
+            base_img = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
+            dark_tint = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (15, 23, 42, 160))
+            img = Image.alpha_composite(base_img, dark_tint)
+            base_img.close()
+            dark_tint.close()
+        else:
+            img = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (*c_top, 255))
+            draw = ImageDraw.Draw(img)
+            for y in range(0, VIDEO_HEIGHT, 4):
+                t = y / float(VIDEO_HEIGHT)
+                r = int(c_top[0] + (c_bot[0] - c_top[0]) * t)
+                g = int(c_top[1] + (c_bot[1] - c_top[1]) * t)
+                b = int(c_top[2] + (c_bot[2] - c_top[2]) * t)
+                draw.rectangle([0, y, VIDEO_WIDTH, y + 4], fill=(r, g, b, 255))
 
+        # 3. Vignette & ambient light glow
         glow = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
         gdraw = ImageDraw.Draw(glow)
-        ox = 350 if scene_idx % 2 == 0 else VIDEO_WIDTH - 350
-        oy = 260 if (scene_idx // 2) % 2 == 0 else VIDEO_HEIGHT - 260
-        gdraw.ellipse([ox - 460, oy - 460, ox + 460, oy + 460], fill=(*c_acc, 75))
-        gdraw.rectangle([140, 220, VIDEO_WIDTH - 140, VIDEO_HEIGHT - 260], outline=(255, 255, 255, 35), width=2)
-        glow = glow.filter(ImageFilter.GaussianBlur(radius=38))
+        ox = 360 if scene_idx % 2 == 0 else VIDEO_WIDTH - 360
+        oy = 280 if (scene_idx // 2) % 2 == 0 else VIDEO_HEIGHT - 280
+        gdraw.ellipse([ox - 520, oy - 520, ox + 520, oy + 520], fill=(*c_acc, 85))
+        gdraw.rounded_rectangle([120, 140, VIDEO_WIDTH - 120, VIDEO_HEIGHT - 140], radius=30, outline=(255, 255, 255, 45), width=2)
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=40))
         img = Image.alpha_composite(img, glow)
         draw = ImageDraw.Draw(img)
 
-        bn_k = find_font(BENGALI_FONT_PATHS, 24)
-        en_k = find_font(LATIN_FONT_PATHS, 24)
-        k_label = f"{BRAND_NAME_EN}  •  সিনেমেটিক দৃশ্য ও বিশ্লেষণ"
-        kw_w = measure_mixed_text_width(draw, k_label, bn_k, en_k)
-        draw.rounded_rectangle([(VIDEO_WIDTH - kw_w) // 2 - 28, 175, (VIDEO_WIDTH + kw_w) // 2 + 28, 221], radius=22, fill=(*c_acc, 230))
-        render_mixed_text_line(draw, (VIDEO_WIDTH - kw_w) // 2, 182, k_label, bn_k, en_k, fill=(255, 255, 255, 255))
+        # 4. Dynamic sub-headline & content derived from script
+        scene_tag = _build_card_subheadline(title, [focus_text], scene_idx)
+        bn_tag = find_font(BENGALI_FONT_PATHS, 24)
+        en_tag = find_font(LATIN_FONT_PATHS, 24)
+        tw = measure_mixed_text_width(draw, scene_tag, bn_tag, en_tag)
+        pill_w = max(360, tw + 60)
+        draw.rounded_rectangle([(VIDEO_WIDTH - pill_w) // 2, 190, (VIDEO_WIDTH + pill_w) // 2, 240], radius=25, fill=(*c_acc, 230))
+        render_mixed_text_line(draw, (VIDEO_WIDTH - tw) // 2, 201, scene_tag, bn_tag, en_tag, fill=(255, 255, 255, 255))
 
         bn_f = find_font(BENGALI_FONT_PATHS, 52)
         en_f = find_font(LATIN_FONT_PATHS, 48)
@@ -2174,7 +2191,7 @@ def create_cinematic_scene_clip(
         cur_y = 310
         for fl in f_lines:
             fw = measure_mixed_text_width(draw, fl, bn_f, en_f)
-            render_mixed_text_line(draw, (VIDEO_WIDTH - fw) // 2, cur_y, fl, bn_f, en_f, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(15, 23, 42, 180))
+            render_two_tone_text_line(draw, (VIDEO_WIDTH - fw) // 2, cur_y, fl, bn_f, en_f, base_fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(15, 23, 42, 200))
             cur_y += 74
 
         img.convert("RGB").save(scene_png, "PNG")
@@ -2187,7 +2204,6 @@ def create_cinematic_scene_clip(
         return scene_mp4 if (os.path.exists(scene_mp4) and os.path.getsize(scene_mp4) > 1024) else None
     except Exception:
         return None
-
 
 def _build_fallback_infographic_clips(
     title: str,
@@ -3091,28 +3107,30 @@ def main():
             if clean_hook_vo:
                 kinetic_segments.insert(0, {"text": clean_hook_vo, "start": 0.0, "end": min(HOOK_DURATION, 4.5), "is_hook": True})
 
-            print("2. Building cinematic 16:9 footage, HomeBDinfo live screenshot & substantive key-point cards...")
+            print("2. Building cinematic 16:9 scenes, footage, HomeBDinfo live screenshot & substantive key-point cards...")
             stock_clips = download_relevant_stock_clips(
                 keywords, work_dir, max_clips=18, title=clean_title_for_vo, script=cleaned_vo_script
             )
             substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
-            if not stock_clips:
-                scene_sources = substantive_pts if substantive_pts else [clean_title_for_vo]
-                for sc_i in range(min(5, len(scene_sources))):
-                    sc_clip = create_cinematic_scene_clip(
-                        clean_title_for_vo, scene_sources[sc_i], work_dir, sc_i, duration=7
-                    )
-                    if sc_clip:
-                        stock_clips.append(sc_clip)
+            cinematic_clips = []
+            scene_sources = substantive_pts if substantive_pts else [clean_title_for_vo]
+            for sc_i in range(min(6, len(scene_sources))):
+                sc_bg = stock_clips[sc_i % len(stock_clips)] if stock_clips else None
+                sc_clip = create_cinematic_scene_clip(
+                    clean_title_for_vo, scene_sources[sc_i], work_dir, sc_i, duration=7, bg_footage_clip=sc_bg
+                )
+                if sc_clip:
+                    cinematic_clips.append(sc_clip)
 
             card_count = max(2, min(5, math.ceil(max(1, len(substantive_pts)) / 3)))
             card_clips = []
+            bg_pool = cinematic_clips + stock_clips
             for c_idx in range(card_count):
                 pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
                 if not pts:
                     pts = substantive_pts[:2] if substantive_pts else [clean_title_for_vo]
-                bg_seed = stock_clips[c_idx % len(stock_clips)] if stock_clips else None
+                bg_seed = bg_pool[c_idx % len(bg_pool)] if bg_pool else None
                 m_clip = create_dynamic_topic_graphic_clip(
                     clean_title_for_vo, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
                 )
@@ -3120,8 +3138,11 @@ def main():
                     card_clips.append(m_clip)
 
             combined_clips = []
-            s_i, c_i = 0, 0
-            while s_i < len(stock_clips) or c_i < len(card_clips):
+            s_i, cine_i, c_i = 0, 0, 0
+            while s_i < len(stock_clips) or cine_i < len(cinematic_clips) or c_i < len(card_clips):
+                if cine_i < len(cinematic_clips):
+                    combined_clips.append(cinematic_clips[cine_i])
+                    cine_i += 1
                 if s_i < len(stock_clips):
                     combined_clips.append(stock_clips[s_i])
                     s_i += 1
