@@ -1,712 +1,490 @@
-#!/usr/bin/env python3
 import os
 import re
-import sys
+import gc
 import json
-import time
 import math
+import time
+import asyncio
 import random
-import hashlib
-import shutil
 import tempfile
 import subprocess
-from pathlib import Path
-from datetime import datetime, timezone, timedelta
+from typing import List, Dict, Optional, Tuple
 
 import requests
 import gspread
 from google.oauth2.service_account import Credentials
+import edge_tts
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from playwright.sync_api import sync_playwright
 
-# =========================================================
-# HOMEBDINFO 16:9 LONG VIDEO ENGINE (make_long_video.py)
-# - Brand: HomeBDinfo (HomeBDInfo.com)
-# - Env Vars: SPREADSHEET_ID, GOOGLE_SERVICE_ACCOUNT_JSON, GITHUB_TOKEN, GITHUB_REPOSITORY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-# - Zero-API-cost TTS (edge-tts) + FFmpeg 16:9 rendering + GitHub Release upload + Telegram 4-button review
-# =========================================================
-
-VERSION = "2.4.0"
+# ==============================================================================
+# BRAND & PIPELINE CONFIGURATION
+# ==============================================================================
 BRAND_NAME = "HomeBDinfo"
-DHAKA_TZ = timezone(timedelta(hours=6))
 
-DEFAULT_VOICES = [
-    "bn-BD-NabanitaNeural",
-    "bn-BD-PradeepNeural",
+VOICE_NAME = os.environ.get("VOICE_NAME", "bn-BD-NabanitaNeural").strip() or "bn-BD-NabanitaNeural"
+GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "mainfouser/homebdinfo-long-video-pipeline").strip()
+SHEET_NAME = os.environ.get("SHEET_NAME", "LongVideoQueue").strip() or "LongVideoQueue"
+
+BGM_FILE = "bgm.mp3"
+OUTRO_BGM_FILE = "outro_bgm.mp3"
+LOGO_FILE = "logo.png"
+
+# Exact requested audio mix levels
+BGM_VOLUME = 0.17
+OUTRO_VOLUME = 0.27
+
+VIDEO_WIDTH = 1920
+VIDEO_HEIGHT = 1080
+FPS = 30
+OUTRO_DURATION = 5.0
+
+BENGALI_FONT_PATHS = [
+    "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansBengali-SemiBold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansBengali-Bold.ttf",
+]
+LATIN_FONT_PATHS = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 ]
 
-SCOPES = [
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
-]
+
+def find_font(paths: List[str], size: int) -> ImageFont.FreeTypeFont:
+    for p in paths:
+        if os.path.exists(p):
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                pass
+    for root, _, files in os.walk("/usr/share/fonts"):
+        for f in files:
+            if f.endswith((".ttf", ".otf")) and ("Noto" in f or "Sans" in f):
+                try:
+                    return ImageFont.truetype(os.path.join(root, f), size)
+                except Exception:
+                    pass
+    return ImageFont.load_default()
 
 
-def log_msg(msg: str, level: str = "INFO") -> None:
-    ts = datetime.now(DHAKA_TZ).strftime("%Y-%m-%d %H:%M:%S")
-    print(f"[{ts}] [{level}] {msg}", flush=True)
+# ==============================================================================
+# BRAND LOGO GENERATOR (CLEAN, MODERN BADGE WHEN logo.png IS NOT IN ROOT)
+# ==============================================================================
+def ensure_brand_logo(logo_path: str = LOGO_FILE, size: int = 256) -> str:
+    """Generates a polished circular/rounded brand emblem for HomeBDinfo if absent."""
+    if os.path.exists(logo_path) and os.path.getsize(logo_path) > 0:
+        return logo_path
+
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    # Outer soft glow / ring
+    pad = 12
+    draw.ellipse([pad, pad, size - pad, size - pad], fill=(12, 74, 110, 255), outline=(56, 189, 248, 255), width=6)
+
+    # Inner accent arc / badge
+    inner_pad = 28
+    draw.ellipse([inner_pad, inner_pad, size - inner_pad, size - inner_pad], fill=(15, 23, 42, 255))
+
+    # Top accent bar (Bangladesh-inspired emerald & sky highlight)
+    bar_w = int(size * 0.44)
+    bar_h = 8
+    bar_x = (size - bar_w) // 2
+    bar_y = int(size * 0.28)
+    draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + bar_h], radius=4, fill=(16, 185, 129, 255))
+
+    # Monogram "HB"
+    mono_font = find_font(LATIN_FONT_PATHS, int(size * 0.24))
+    mono_text = "HB"
+    bbox = draw.textbbox((0, 0), mono_text, font=mono_font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    tx = (size - tw) // 2
+    ty = int(size * 0.34)
+    draw.text((tx + 2, ty + 2), mono_text, font=mono_font, fill=(0, 0, 0, 160))
+    draw.text((tx, ty), mono_text, font=mono_font, fill=(248, 250, 252, 255))
+
+    # Brand label "HomeBDinfo"
+    sub_font = find_font(LATIN_FONT_PATHS, max(14, int(size * 0.11)))
+    sub_bbox = draw.textbbox((0, 0), BRAND_NAME, font=sub_font)
+    stw, sth = sub_bbox[2] - sub_bbox[0], sub_bbox[3] - sub_bbox[1]
+    stx = (size - stw) // 2
+    sty = int(size * 0.64)
+    draw.text((stx, sty), BRAND_NAME, font=sub_font, fill=(125, 211, 252, 255))
+
+    img.save(logo_path, "PNG")
+    return logo_path
 
 
-def get_env_any(*names: str, required: bool = False, default: str = "") -> str:
-    for name in names:
-        val = os.environ.get(name)
-        if val is not None and str(val).strip():
-            return str(val).strip()
-    if required:
-        raise RuntimeError(f"Missing required environment variable. Tried: {', '.join(names)}")
-    return default
+# ==============================================================================
+# GOOGLE SHEETS & VOICEOVER HELPERS
+# ==============================================================================
+def get_google_sheet():
+    creds_json = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    spreadsheet_id = os.environ.get("SPREADSHEET_ID", "").strip()
+    if not creds_json or not spreadsheet_id:
+        raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON বা SPREADSHEET_ID সেট করা নেই।")
+
+    creds_dict = json.loads(creds_json)
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+    client = gspread.authorize(creds)
+    return client.open_by_key(spreadsheet_id).worksheet(SHEET_NAME)
 
 
-def get_gspread_client() -> gspread.Client:
-    sa_raw = get_env_any("GOOGLE_SERVICE_ACCOUNT_JSON", "GOOGLE_CREDENTIALS", required=True)
-    sa_path = Path(sa_raw)
-    if sa_path.exists() and sa_path.is_file():
-        creds = Credentials.from_service_account_file(str(sa_path), scopes=SCOPES)
-    else:
-        info = json.loads(sa_raw)
-        creds = Credentials.from_service_account_info(info, scopes=SCOPES)
-    return gspread.authorize(creds)
-
-
-def open_spreadsheet(gc: gspread.Client) -> gspread.Spreadsheet:
-    sheet_id = get_env_any("SPREADSHEET_ID", "SHEET_ID", "HBI_SPREADSHEET_ID", required=True)
-    return gc.open_by_key(sheet_id)
-
-
-def ensure_worksheet(sh: gspread.Spreadsheet, title: str, headers: list[str]) -> gspread.Worksheet:
-    try:
-        ws = sh.worksheet(title)
-    except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=title, rows=500, cols=max(len(headers), 12))
-        ws.append_row(headers, value_input_option="USER_ENTERED")
-        return ws
-
-    existing_header = ws.row_values(1)
-    if not existing_header:
-        ws.update("A1", [headers], value_input_option="USER_ENTERED")
-    elif len(existing_header) < len(headers):
-        col_letter = gspread.utils.rowcol_to_a1(1, len(headers)).rstrip("1")
-        ws.update(f"A1:{col_letter}1", [headers], value_input_option="USER_ENTERED")
-    return ws
-
-
-def now_dhaka_str() -> str:
-    return datetime.now(DHAKA_TZ).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def sanitize_bangla_tts_text(raw_text: str) -> str:
-    text = re.sub(r"```[\s\S]*?```", " ", str(raw_text or ""))
-    cleaned_chars = []
-    for ch in text:
-        code = ord(ch)
-        if (0x1F300 <= code <= 0x1FAFF) or (0x2600 <= code <= 0x27BF) or (0xFE00 <= code <= 0xFE0F) or code == 0x200D:
-            cleaned_chars.append(" ")
-        elif re.match(r"[A-Za-z0-9\s।,\.\-]", ch) or (0x0980 <= code <= 0x09FF):
-            cleaned_chars.append(ch)
-        else:
-            cleaned_chars.append(" ")
-    text = "".join(cleaned_chars)
-    text = re.sub(r"[:;?!]+", "।", text)
-    text = re.sub(r"।+", "।", text)
+def clean_voiceover_script(text: str) -> str:
+    text = str(text or "").strip()
+    text = re.sub(r"https?://(?:www\.)?homebdinfo\.com\S*", BRAND_NAME, text, flags=re.IGNORECASE)
+    text = re.sub(r"(?:www\.)?homebdinfo\.com", BRAND_NAME, text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*[—–-]\s*", ", ", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
-def split_script_into_chunks(script_text: str, max_chars: int = 420) -> list[str]:
-    clean = sanitize_bangla_tts_text(script_text)
-    if not clean:
-        return []
-    sentences = [s.strip() for s in re.split(r"(?<=।)", clean) if s.strip()]
-    chunks: list[str] = []
-    current = ""
-    for sent in sentences:
-        if len(sent) > max_chars:
-            words = sent.split(" ")
-            part = ""
-            for w in words:
-                if len(part) + len(w) + 1 <= max_chars:
-                    part = f"{part} {w}".strip()
-                else:
-                    if part:
-                        chunks.append(part)
-                    part = w
-            if part:
-                sent = part
-            else:
-                continue
-
-        if not current:
-            current = sent
-        elif len(current) + len(sent) + 1 <= max_chars:
-            current = f"{current} {sent}"
-        else:
-            chunks.append(current)
-            current = sent
-
-    if current:
-        chunks.append(current)
-    return chunks
+async def _synthesize_tts(text: str, out_path: str, voice_name: str = VOICE_NAME, rate: str = "+2%", pitch: str = "+0Hz"):
+    comm = edge_tts.Communicate(text=text, voice=voice_name, rate=rate, pitch=pitch)
+    await comm.save(out_path)
 
 
-def run_cmd(cmd: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
+def generate_voiceover(script: str, out_mp3: str, voice_name: str = VOICE_NAME) -> str:
+    cleaned = clean_voiceover_script(script)
+    asyncio.run(_synthesize_tts(cleaned, out_mp3, voice_name=voice_name))
+    return out_mp3
+
+
+def get_media_duration(path: str) -> float:
+    cmd = [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", path
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    return max(0.5, float(res.stdout.strip()))
+
+
+# ==============================================================================
+# SCENE-ADAPTIVE BACKGROUND & OUTRO MUSIC SYNTHESIS (NO ROOT FILE REQUIRED)
+# ==============================================================================
+SCENE_MOODS = {
+    "intro": {"base_freq": 130.81, "fifth_freq": 196.00, "pad_freq": 261.63, "lfo": 0.14},      # C3 / G3 / C4 warm welcoming
+    "explainer": {"base_freq": 146.83, "fifth_freq": 220.00, "pad_freq": 293.66, "lfo": 0.18},  # D3 / A3 / D4 clear informative
+    "alert": {"base_freq": 110.00, "fifth_freq": 164.81, "pad_freq": 220.00, "lfo": 0.24},      # A2 / E3 / A3 focused serious
+    "steps": {"base_freq": 164.81, "fifth_freq": 246.94, "pad_freq": 329.63, "lfo": 0.20},      # E3 / B3 / E4 forward momentum
+    "outro": {"base_freq": 130.81, "fifth_freq": 196.00, "pad_freq": 329.63, "lfo": 0.12},      # C3 / G3 / E4 uplifting resolution
+}
+
+
+def detect_scene_mood(scene_text: str, idx: int, total: int) -> str:
+    if idx == 0:
+        return "intro"
+    if idx == total - 1:
+        return "outro"
+    txt = (scene_text or "").lower()
+    if any(k in txt for k in ["সতর্ক", "ঝুঁকি", "জরিমানা", "ভুল", "নিষিদ্ধ", "আইন", "alert", "warning"]):
+        return "alert"
+    if any(k in txt for k in ["ধাপ", "নিয়ম", "নিয়ম", "আবেদন", "কীভাবে", "কিভাবে", "step", "guide"]):
+        return "steps"
+    return "explainer"
+
+
+def _render_mood_segment_wav(mood_key: str, duration: float, out_wav: str):
+    mood = SCENE_MOODS.get(mood_key, SCENE_MOODS["explainer"])
+    dur = max(1.0, float(duration))
+    f1 = mood["base_freq"]
+    f2 = mood["fifth_freq"]
+    f3 = mood["pad_freq"]
+    lfo_rate = mood["lfo"]
+
+    # Rich layered ambient synth via FFmpeg (no external audio file required)
+    expr = (
+        f"0.38*sin(2*PI*{f1}*t)*(0.75+0.25*sin(2*PI*{lfo_rate}*t))+"
+        f"0.24*sin(2*PI*{f2}*t+0.6)*(0.7+0.3*sin(2*PI*{lfo_rate*0.8}*t))+"
+        f"0.16*triangle(2*PI*{f3}*t+1.2)*exp(-0.04*mod(t,4))"
     )
-    return proc.returncode, proc.stdout, proc.stderr
-
-
-def synthesize_voiceover_edge_tts(chunks: list[str], voice_name: str, work_dir: Path) -> Path:
-    audio_dir = work_dir / "audio_chunks"
-    audio_dir.mkdir(parents=True, exist_ok=True)
-    voice = voice_name or DEFAULT_VOICES[0]
-    segment_files: list[Path] = []
-
-    for idx, chunk in enumerate(chunks):
-        seg_path = audio_dir / f"seg_{idx:04d}.mp3"
-        rc, out, err = run_cmd([
-            sys.executable, "-m", "edge_tts",
-            "--voice", voice,
-            "--text", chunk,
-            "--write-media", str(seg_path),
-        ])
-        if rc != 0 or not seg_path.exists() or seg_path.stat().st_size < 500:
-            fallback_voice = DEFAULT_VOICES[1] if voice != DEFAULT_VOICES[1] else DEFAULT_VOICES[0]
-            log_msg(f"edge-tts primary voice '{voice}' failed on chunk {idx}, trying '{fallback_voice}': {err}", "WARN")
-            rc2, out2, err2 = run_cmd([
-                sys.executable, "-m", "edge_tts",
-                "--voice", fallback_voice,
-                "--text", chunk,
-                "--write-media", str(seg_path),
-            ])
-            if rc2 != 0 or not seg_path.exists() or seg_path.stat().st_size < 500:
-                raise RuntimeError(f"edge-tts failed for chunk {idx}: {err2 or err}")
-        segment_files.append(seg_path)
-
-    list_file = work_dir / "concat_audio.txt"
-    with list_file.open("w", encoding="utf-8") as f:
-        for p in segment_files:
-            f.write(f"file '{p.resolve().as_posix()}'\n")
-
-    merged_wav = work_dir / "voiceover.wav"
-    rc, out, err = run_cmd([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-        "-i", str(list_file),
-        "-ar", "44100", "-ac", "2",
-        str(merged_wav),
-    ])
-    if rc != 0 or not merged_wav.exists():
-        raise RuntimeError(f"FFmpeg audio merge failed: {err}")
-    return merged_wav
-
-
-def get_media_duration_seconds(media_path: Path) -> float:
-    rc, out, err = run_cmd([
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        str(media_path),
-    ])
-    if rc != 0:
-        return 60.0
-    try:
-        val = float(out.strip())
-        return max(val, 5.0)
-    except ValueError:
-        return 60.0
-
-
-def find_bangla_font() -> str | None:
-    candidates = [
-        "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
-        "/usr/share/fonts/truetype/lohit-bengali/Lohit-Bengali.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansBengali-Regular.ttf",
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-    return None
-
-
-def generate_branded_slide_image(out_path: Path, topic_id: str, title: str, scene_idx: int, total_scenes: int) -> None:
-    palettes = [
-        ("#0f172a", "#1e3a8a", "#38bdf8"),
-        ("#111827", "#065f46", "#34d399"),
-        ("#1e1b4b", "#4338ca", "#a5b4fc"),
-        ("#18181b", "#92400e", "#fbbf24"),
-    ]
-    bg_dark, accent_box, highlight = palettes[scene_idx % len(palettes)]
-
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-
-        w, h = 1280, 720
-        img = Image.new("RGB", (w, h), bg_dark)
-        draw = ImageDraw.Draw(img)
-
-        draw.rectangle([0, 0, w, 72], fill=accent_box)
-        draw.rectangle([0, h - 64, w, h], fill="#090d16")
-        draw.rounded_rectangle([70, 130, w - 70, h - 130], radius=24, fill="#111c33", outline=highlight, width=3)
-
-        font_path = find_bangla_font()
-        if font_path:
-            brand_font = ImageFont.truetype(font_path, 30)
-            title_font = ImageFont.truetype(font_path, 46)
-            meta_font = ImageFont.truetype(font_path, 26)
-        else:
-            brand_font = ImageFont.load_default()
-            title_font = ImageFont.load_default()
-            meta_font = ImageFont.load_default()
-
-        draw.text((36, 18), f"{BRAND_NAME}  |  {topic_id}", fill="#ffffff", font=brand_font)
-        draw.text((w - 260, 20), f"Scene {scene_idx + 1}/{total_scenes}", fill=highlight, font=meta_font)
-
-        words = title.split()
-        lines: list[str] = []
-        line = ""
-        for word in words:
-            test_line = f"{line} {word}".strip()
-            bbox = draw.textbbox((0, 0), test_line, font=title_font)
-            if (bbox[2] - bbox[0]) <= (w - 220):
-                line = test_line
-            else:
-                if line:
-                    lines.append(line)
-                line = word
-        if line:
-            lines.append(line)
-
-        y_cursor = 220
-        for ln in lines[:4]:
-            bbox = draw.textbbox((0, 0), ln, font=title_font)
-            text_w = bbox[2] - bbox[0]
-            draw.text(((w - text_w) // 2, y_cursor), ln, fill="#f8fafc", font=title_font)
-            y_cursor += 68
-
-        draw.text((90, h - 48), f"{BRAND_NAME}.com  •  বাংলাদেশের নির্ভরযোগ্য তথ্য ও গাইড", fill="#cbd5e1", font=meta_font)
-        img.save(str(out_path), "PNG")
-        return
-    except Exception as e:
-        log_msg(f"PIL slide generation fallback to FFmpeg solid color: {e}", "WARN")
-
-    rc, _, err = run_cmd([
-        "ffmpeg", "-y", "-f", "lavfi",
-        "-i", f"color=c={bg_dark.lstrip('#')}:s=1280x720:d=1",
-        str(out_path),
-    ])
-    if rc != 0:
-        raise RuntimeError(f"Failed to create fallback slide image: {err}")
-
-
-def render_16_9_video(topic_id: str, title: str, scene_plan_text: str, audio_wav: Path, work_dir: Path) -> Path:
-    duration = get_media_duration_seconds(audio_wav)
-    scene_lines = [ln.strip() for ln in str(scene_plan_text or "").splitlines() if ln.strip()]
-    num_scenes = max(min(len(scene_lines) if scene_lines else 6, 12), 4)
-    sec_per_scene = max(duration / num_scenes, 4.0)
-
-    slides_dir = work_dir / "slides"
-    slides_dir.mkdir(parents=True, exist_ok=True)
-    concat_txt = work_dir / "slides_concat.txt"
-
-    with concat_txt.open("w", encoding="utf-8") as f:
-        for idx in range(num_scenes):
-            slide_img = slides_dir / f"slide_{idx:03d}.png"
-            scene_label = scene_lines[idx] if idx < len(scene_lines) else title
-            generate_branded_slide_image(slide_img, topic_id, f"{title} — {scene_label[:90]}", idx, num_scenes)
-            f.write(f"file '{slide_img.resolve().as_posix()}'\n")
-            f.write(f"duration {sec_per_scene:.2f}\n")
-        last_slide = slides_dir / f"slide_{num_scenes - 1:03d}.png"
-        f.write(f"file '{last_slide.resolve().as_posix()}'\n")
-
-    out_mp4 = work_dir / f"{BRAND_NAME}_{topic_id}_16x9.mp4"
-    rc, out, err = run_cmd([
+    fade_out_start = max(0.0, dur - 0.6)
+    cmd = [
         "ffmpeg", "-y",
-        "-f", "concat", "-safe", "0", "-i", str(concat_txt),
-        "-i", str(audio_wav),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-pix_fmt", "yuv420p", "-r", "24",
-        "-c:a", "aac", "-b:a", "128k",
-        "-shortest",
-        str(out_mp4),
-    ])
-    if rc != 0 or not out_mp4.exists():
-        raise RuntimeError(f"FFmpeg 16:9 video render failed: {err}")
-    return out_mp4
+        "-f", "lavfi", "-t", f"{dur:.3f}",
+        "-i", f"aevalsrc='{expr}':s=44100:c=stereo",
+        "-af", f"lowpass=f=1400,afade=t=in:st=0:d=0.4,afade=t=out:st={fade_out_start:.3f}:d=0.6",
+        "-c:a", "pcm_s16le", out_wav
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def upload_video_to_github_release(video_path: Path, topic_id: str, title: str) -> dict:
-    token = get_env_any("GITHUB_TOKEN", "GH_TOKEN", required=True)
-    repo = get_env_any("GITHUB_REPOSITORY", "GH_REPO", required=True)
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-
-    stamp = datetime.now(DHAKA_TZ).strftime("%Y%m%d-%H%M%S")
-    tag_name = f"long-{topic_id}-{stamp}".lower()
-    release_payload = {
-        "tag_name": tag_name,
-        "name": f"{BRAND_NAME} 16:9 Long Video — {topic_id} ({title[:80]})",
-        "body": f"Automated 16:9 long video for Topic ID: {topic_id}\nBrand: {BRAND_NAME}",
-        "draft": False,
-        "prerelease": False,
-    }
-
-    r_create = requests.post(
-        f"https://api.github.com/repos/{repo}/releases",
-        headers=headers,
-        json=release_payload,
-        timeout=60,
-    )
-    if r_create.status_code not in (200, 201):
-        raise RuntimeError(f"GitHub Release creation failed ({r_create.status_code}): {r_create.text[:500]}")
-
-    rel_data = r_create.json()
-    release_id = str(rel_data.get("id", ""))
-    upload_url_tpl = str(rel_data.get("upload_url", "")).split("{")[0]
-    if not upload_url_tpl:
-        raise RuntimeError("Missing upload_url from GitHub Release response")
-
-    asset_name = f"{BRAND_NAME}_{topic_id}_{stamp}.mp4"
-    upload_headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "video/mp4",
-    }
-    with video_path.open("rb") as fp:
-        r_upload = requests.post(
-            f"{upload_url_tpl}?name={asset_name}",
-            headers=upload_headers,
-            data=fp,
-            timeout=300,
-        )
-    if r_upload.status_code not in (200, 201):
-        raise RuntimeError(f"GitHub Release asset upload failed ({r_upload.status_code}): {r_upload.text[:500]}")
-
-    asset_data = r_upload.json()
-    download_url = str(asset_data.get("browser_download_url") or rel_data.get("html_url") or "")
-    html_url = str(rel_data.get("html_url") or download_url)
-
-    return {
-        "release_id": release_id,
-        "tag_name": tag_name,
-        "video_url": download_url,
-        "release_url": html_url,
-    }
-
-
-def send_telegram_4_button_review(
-    topic_id: str,
-    title: str,
-    word_count: int,
-    duration_sec: float,
-    video_url: str,
-    release_url: str,
-    video_path: Path | None = None,
+def build_scene_adaptive_bgm(
+    scenes: List[Dict],
+    total_duration: float,
+    out_bgm_path: str,
+    work_dir: str,
+    root_bgm_file: str = BGM_FILE,
 ) -> str:
-    bot_token = get_env_any("TELEGRAM_BOT_TOKEN", required=False)
-    chat_id = get_env_any("TELEGRAM_CHAT_ID", required=False)
-    if not bot_token or not chat_id:
-        log_msg("Telegram credentials not configured; skipping 4-button review message.", "WARN")
-        return ""
-
-    mins = int(duration_sec // 60)
-    secs = int(duration_sec % 60)
-    caption = (
-        f"🎬 <b>{BRAND_NAME} 16:9 Long Video Ready</b>\n\n"
-        f"• <b>Topic ID:</b> <code>{topic_id}</code>\n"
-        f"• <b>Title:</b> {title}\n"
-        f"• <b>Words:</b> {word_count} | <b>Duration:</b> {mins}m {secs}s\n"
-        f"• <b>Video URL:</b> {video_url}\n"
-        f"• <b>Release:</b> {release_url}"
-    )
-
-    reply_markup = {
-        "inline_keyboard": [
-            [
-                {"text": "✅ এখনই পাবলিশ", "callback_data": f"LONG_APPROVE_{topic_id}"},
-                {"text": "⏰ সিডিউল পাবলিশ", "callback_data": f"LONG_SCHEDULE_{topic_id}"},
-            ],
-            [
-                {"text": "🔄 রিজেনারেট", "callback_data": f"LONG_REGEN_{topic_id}"},
-                {"text": "❌ বাতিল", "callback_data": f"LONG_REJECT_{topic_id}"},
-            ],
-            [
-                {"text": "✏️ Edit Script", "callback_data": f"LONG_EDIT_{topic_id}"},
-            ],
+    """
+    Uses root BGM_FILE if present; otherwise generates a seamless scene-matched
+    background music track across the entire video duration.
+    """
+    if os.path.exists(root_bgm_file) and os.path.getsize(root_bgm_file) > 0:
+        cmd = [
+            "ffmpeg", "-y",
+            "-stream_loop", "-1", "-i", root_bgm_file,
+            "-t", f"{max(1.0, total_duration):.3f}",
+            "-af", "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo",
+            "-c:a", "pcm_s16le", out_bgm_path
         ]
-    }
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return out_bgm_path
 
-    # Telegram Bot API sendVideo supports up to 50 MB direct upload with built-in inline video player;
-    # if larger than 49.5 MB, compress automatically so it stays playable inside Telegram player
-    if video_path and video_path.exists() and video_path.is_file():
-        file_size_mb = video_path.stat().st_size / (1024 * 1024)
-        upload_candidate = video_path
-        compressed_path: Path | None = None
+    segments = []
+    if scenes:
+        total_s = len(scenes)
+        for idx, sc in enumerate(scenes):
+            seg_dur = max(1.0, float(sc.get("duration", total_duration / total_s)))
+            mood = detect_scene_mood(sc.get("narration", "") + " " + sc.get("title", ""), idx, total_s)
+            seg_wav = os.path.join(work_dir, f"bgm_scene_{idx:03d}_{mood}.wav")
+            _render_mood_segment_wav(mood, seg_dur, seg_wav)
+            segments.append(seg_wav)
+    else:
+        seg_wav = os.path.join(work_dir, "bgm_scene_000_explainer.wav")
+        _render_mood_segment_wav("explainer", total_duration, seg_wav)
+        segments.append(seg_wav)
 
-        if file_size_mb > 49.5:
-            log_msg(f"Video size is {file_size_mb:.2f} MB (> 49.5 MB). Compressing for inline Telegram player...", "WARN")
-            target_duration = max(float(duration_sec or 60.0), 10.0)
-            # Reserve audio ~64 kbps and aim for ~44 MB total size
-            target_total_bitrate_kbps = max(int((44.0 * 8 * 1024) / target_duration), 180)
-            audio_bitrate_kbps = 64
-            video_bitrate_kbps = max(target_total_bitrate_kbps - audio_bitrate_kbps, 120)
-            compressed_path = video_path.parent / f"tg_preview_{video_path.name}"
-            rc, _, err = run_cmd([
-                "ffmpeg", "-y",
-                "-i", str(video_path),
-                "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-                "-c:v", "libx264", "-preset", "fast",
-                "-b:v", f"{video_bitrate_kbps}k",
-                "-maxrate", f"{int(video_bitrate_kbps * 1.2)}k",
-                "-bufsize", f"{int(video_bitrate_kbps * 2)}k",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", f"{audio_bitrate_kbps}k",
-                "-movflags", "+faststart",
-                str(compressed_path),
-            ])
-            if rc == 0 and compressed_path.exists():
-                comp_mb = compressed_path.stat().st_size / (1024 * 1024)
-                log_msg(f"Compressed Telegram preview size: {comp_mb:.2f} MB")
-                if comp_mb <= 49.5:
-                    upload_candidate = compressed_path
-                else:
-                    log_msg(f"Compressed preview still {comp_mb:.2f} MB (> 49.5 MB); trying sendVideo anyway.", "WARN")
-                    upload_candidate = compressed_path
-            else:
-                log_msg(f"Compression failed ({err[:200]}). Trying direct sendVideo.", "WARN")
+    list_txt = os.path.join(work_dir, "bgm_concat.txt")
+    with open(list_txt, "w", encoding="utf-8") as f:
+        for s in segments:
+            f.write(f"file '{s}'\n")
 
-        if upload_candidate.exists():
-            log_msg(f"Sending playable video ({file_size_mb:.2f} MB) via Telegram sendVideo...")
-            with upload_candidate.open("rb") as vf:
-                v_resp = requests.post(
-                    f"https://api.telegram.org/bot{bot_token}/sendVideo",
-                    data={
-                        "chat_id": chat_id,
-                        "caption": caption[:1024],
-                        "parse_mode": "HTML",
-                        "width": "1280",
-                        "height": "720",
-                        "duration": str(int(duration_sec)),
-                        "supports_streaming": "true",
-                        "reply_markup": json.dumps(reply_markup),
-                    },
-                    files={"video": (upload_candidate.name, vf, "video/mp4")},
-                    timeout=300,
-                )
-            if v_resp.status_code == 200:
-                v_data = v_resp.json()
-                if v_data.get("ok") and v_data.get("result"):
-                    msg_id = str(v_data["result"].get("message_id", ""))
-                    # If caption was truncated over 1024 chars, send full details in a clean follow-up reply
-                    if len(caption) > 1024:
-                        requests.post(
-                            f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                            json={
-                                "chat_id": chat_id,
-                                "text": caption[:4000],
-                                "parse_mode": "HTML",
-                                "disable_web_page_preview": True,
-                                "reply_to_message_id": int(msg_id) if msg_id.isdigit() else None,
-                            },
-                            timeout=30,
-                        )
-                    return msg_id
-            log_msg(f"Telegram sendVideo returned {v_resp.status_code}: {v_resp.text[:300]}; falling back to sendMessage.", "WARN")
-        else:
-            log_msg(f"Video file missing for {topic_id}; sending link message.", "WARN")
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "concat", "-safe", "0", "-i", list_txt,
+        "-t", f"{max(1.0, total_duration):.3f}",
+        "-af", "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo",
+        "-c:a", "pcm_s16le", out_bgm_path
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_bgm_path
 
-    # Fallback: send detailed message with link preview enabled so Telegram shows playable preview when supported
-    resp = requests.post(
-        f"https://api.telegram.org/bot{bot_token}/sendMessage",
-        json={
-            "chat_id": chat_id,
-            "text": caption[:4000],
-            "parse_mode": "HTML",
-            "disable_web_page_preview": False,
-            "reply_markup": reply_markup,
-        },
-        timeout=30,
+
+def build_outro_music(duration: float, out_path: str, work_dir: str, root_bgm_file: str = BGM_FILE) -> str:
+    """Builds outro music track (uses OUTRO_BGM_FILE or BGM_FILE if present, else generates outro chord)."""
+    if os.path.exists(OUTRO_BGM_FILE) and os.path.getsize(OUTRO_BGM_FILE) > 0:
+        src = OUTRO_BGM_FILE
+    elif os.path.exists(root_bgm_file) and os.path.getsize(root_bgm_file) > 0:
+        src = root_bgm_file
+    else:
+        src = os.path.join(work_dir, "outro_synth_src.wav")
+        _render_mood_segment_wav("outro", duration, src)
+
+    fade_out_start = max(0.0, duration - 1.2)
+    cmd = [
+        "ffmpeg", "-y",
+        "-stream_loop", "-1", "-i", src,
+        "-t", f"{max(1.0, duration):.3f}",
+        "-af", f"aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=0.4,afade=t=out:st={fade_out_start:.3f}:d=1.2",
+        "-c:a", "pcm_s16le", out_path
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_path
+
+
+def mix_final_audio(
+    voice_path: str,
+    main_duration: float,
+    outro_duration: float,
+    scenes: List[Dict],
+    out_audio_path: str,
+    work_dir: str,
+) -> str:
+    """
+    Mixes voiceover + full-length scene-adaptive BGM at BGM_VOLUME (0.17)
+    and outro music at OUTRO_VOLUME (0.27).
+    """
+    total_duration = main_duration + outro_duration
+    bgm_full_wav = os.path.join(work_dir, "bgm_full.wav")
+    outro_wav = os.path.join(work_dir, "outro_music.wav")
+
+    build_scene_adaptive_bgm(scenes, total_duration, bgm_full_wav, work_dir)
+    build_outro_music(outro_duration, outro_wav, work_dir)
+
+    # Delay outro track to start right at main_duration
+    outro_delay_ms = int(round(main_duration * 1000))
+
+    filter_complex = (
+        f"[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[voice];"
+        f"[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={BGM_VOLUME}[bgm];"
+        f"[2:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={OUTRO_VOLUME},adelay={outro_delay_ms}|{outro_delay_ms}[outro];"
+        f"[voice][bgm][outro]amix=inputs=3:duration=longest:weights=1.0 1.0 1.0:normalize=0,alimiter=limit=0.95[mixout]"
     )
-    if resp.status_code == 200:
-        data = resp.json()
-        if data.get("ok") and data.get("result"):
-            return str(data["result"].get("message_id", ""))
-    log_msg(f"Telegram sendMessage returned {resp.status_code}: {resp.text[:300]}", "WARN")
-    return ""
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", voice_path,
+        "-i", bgm_full_wav,
+        "-i", outro_wav,
+        "-filter_complex", filter_complex,
+        "-map", "[mixout]",
+        "-t", f"{total_duration:.3f}",
+        "-c:a", "aac", "-b:a", "192k", out_audio_path
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_audio_path
 
 
-def upsert_row_by_topic_id(ws: gspread.Worksheet, topic_id: str, row_values: list) -> None:
-    col_a = ws.col_values(1)
-    target_upper = topic_id.strip().upper()
-    for idx in range(1, len(col_a)):
-        if str(col_a[idx] or "").strip().upper() == target_upper:
-            row_num = idx + 1
-            end_col = gspread.utils.rowcol_to_a1(row_num, len(row_values))
-            ws.update(f"A{row_num}:{end_col}", [row_values], value_input_option="USER_ENTERED")
-            return
-    ws.append_row(row_values, value_input_option="USER_ENTERED")
-
-
-def process_single_job(
-    sh: gspread.Spreadsheet,
-    topic_id: str,
+# ==============================================================================
+# SCENE FRAME & OUTRO RENDERING WITH BRAND LOGO
+# ==============================================================================
+def render_scene_image(
     title: str,
-    script_text: str,
-    scene_plan_text: str,
-    voice_name: str,
-) -> None:
-    log_msg(f"Starting 16:9 pipeline for {topic_id} — {title} (Brand: {BRAND_NAME})")
+    caption: str,
+    scene_index: int,
+    total_scenes: int,
+    out_path: str,
+    logo_path: str,
+):
+    img = Image.new("RGB", (VIDEO_WIDTH, VIDEO_HEIGHT), (15, 23, 42))
+    draw = ImageDraw.Draw(img)
 
-    prod_headers = [
-        "Topic ID", "Video Title", "Production Status", "Video Link", "Duration",
-        "QC Status", "Approval Status", "Notes", "Updated Date", "Release ID",
-        "Video URL", "Cleanup Status"
+    # Subtle vertical gradient
+    for y in range(VIDEO_HEIGHT):
+        ratio = y / VIDEO_HEIGHT
+        r = int(15 + ratio * 12)
+        g = int(23 + ratio * 30)
+        b = int(42 + ratio * 50)
+        draw.line([(0, y), (VIDEO_WIDTH, y)], fill=(r, g, b))
+
+    # Top brand header pill + logo
+    if os.path.exists(logo_path):
+        logo = Image.open(logo_path).convert("RGBA").resize((76, 76), Image.Resampling.LANCZOS)
+        img.paste(logo, (64, 48), logo)
+
+    brand_font = find_font(LATIN_FONT_PATHS, 34)
+    draw.text((156, 66), BRAND_NAME, font=brand_font, fill=(125, 211, 252))
+
+    # Scene progress indicator
+    prog_text = f"Scene {scene_index + 1}/{total_scenes}"
+    prog_font = find_font(LATIN_FONT_PATHS, 26)
+    pbbox = draw.textbbox((0, 0), prog_text, font=prog_font)
+    draw.text((VIDEO_WIDTH - 64 - (pbbox[2] - pbbox[0]), 72), prog_text, font=prog_font, fill=(148, 163, 184))
+
+    # Title & caption
+    title_font = find_font(BENGALI_FONT_PATHS, 62)
+    cap_font = find_font(BENGALI_FONT_PATHS, 42)
+
+    draw.text((80, 240), str(title)[:90], font=title_font, fill=(248, 250, 252))
+    draw.rounded_rectangle([80, 340, VIDEO_WIDTH - 80, 860], radius=24, fill=(30, 41, 59), outline=(56, 189, 248), width=2)
+    draw.text((120, 390), str(caption)[:320], font=cap_font, fill=(226, 232, 240))
+
+    img.save(out_path, "PNG")
+
+
+def render_outro_image(out_path: str, logo_path: str):
+    img = Image.new("RGB", (VIDEO_WIDTH, VIDEO_HEIGHT), (12, 74, 110))
+    draw = ImageDraw.Draw(img)
+
+    if os.path.exists(logo_path):
+        logo = Image.open(logo_path).convert("RGBA").resize((180, 180), Image.Resampling.LANCZOS)
+        img.paste(logo, ((VIDEO_WIDTH - 180) // 2, 240), logo)
+
+    title_font = find_font(LATIN_FONT_PATHS, 68)
+    bbox = draw.textbbox((0, 0), BRAND_NAME, font=title_font)
+    tw = bbox[2] - bbox[0]
+    draw.text(((VIDEO_WIDTH - tw) // 2, 460), BRAND_NAME, font=title_font, fill=(255, 255, 255))
+
+    sub_font = find_font(BENGALI_FONT_PATHS, 44)
+    sub = "আরও দরকারি তথ্য ও গাইড পেতে যুক্ত থাকুন"
+    sbbox = draw.textbbox((0, 0), sub, font=sub_font)
+    stw = sbbox[2] - sbbox[0]
+    draw.text(((VIDEO_WIDTH - stw) // 2, 565), sub, font=sub_font, fill=(186, 230, 253))
+
+    img.save(out_path, "PNG")
+
+
+def assemble_video(
+    scenes: List[Dict],
+    voice_path: str,
+    out_video_path: str,
+    work_dir: str,
+) -> str:
+    logo_path = ensure_brand_logo(LOGO_FILE)
+    voice_dur = get_media_duration(voice_path)
+    total_s = max(1, len(scenes))
+    per_scene = voice_dur / total_s
+
+    concat_list = os.path.join(work_dir, "video_concat.txt")
+    with open(concat_list, "w", encoding="utf-8") as f:
+        for idx, sc in enumerate(scenes):
+            sc_dur = float(sc.get("duration") or per_scene)
+            sc["duration"] = sc_dur
+            img_p = os.path.join(work_dir, f"scene_{idx:03d}.png")
+            seg_mp4 = os.path.join(work_dir, f"scene_{idx:03d}.mp4")
+            render_scene_image(
+                title=sc.get("title", BRAND_NAME),
+                caption=sc.get("narration", ""),
+                scene_index=idx,
+                total_scenes=total_s,
+                out_path=img_p,
+                logo_path=logo_path,
+            )
+            subprocess.run([
+                "ffmpeg", "-y", "-loop", "1", "-i", img_p,
+                "-t", f"{sc_dur:.3f}", "-r", str(FPS),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+                seg_mp4
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            f.write(f"file '{seg_mp4}'\n")
+
+        outro_img = os.path.join(work_dir, "outro.png")
+        outro_mp4 = os.path.join(work_dir, "outro.mp4")
+        render_outro_image(outro_img, logo_path)
+        subprocess.run([
+            "ffmpeg", "-y", "-loop", "1", "-i", outro_img,
+            "-t", f"{OUTRO_DURATION:.3f}", "-r", str(FPS),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+            outro_mp4
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        f.write(f"file '{outro_mp4}'\n")
+
+    raw_video = os.path.join(work_dir, "video_silent.mp4")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list,
+        "-c:v", "copy", raw_video
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    mixed_audio = os.path.join(work_dir, "final_audio.m4a")
+    mix_final_audio(
+        voice_path=voice_path,
+        main_duration=voice_dur,
+        outro_duration=OUTRO_DURATION,
+        scenes=scenes,
+        out_audio_path=mixed_audio,
+        work_dir=work_dir,
+    )
+
+    subprocess.run([
+        "ffmpeg", "-y", "-i", raw_video, "-i", mixed_audio,
+        "-c:v", "copy", "-c:a", "aac", "-shortest", out_video_path
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    return out_video_path
+
+
+def run_pipeline():
+    ensure_brand_logo(LOGO_FILE)
+    sample_scenes = [
+        {"title": "সূচনা ও মূল তথ্য", "narration": "আজকের ভিডিওতে আমরা গুরুত্বপূর্ণ নিয়ম ও করণীয় সম্পর্কে বিস্তারিত জানব।"},
+        {"title": "ধাপে ধাপে করণীয়", "narration": "সঠিক নিয়ম মেনে আবেদন ও যাচাই সম্পন্ন করলে কাজ সহজ ও নির্ভুল হয়।"},
+        {"title": "সতর্কতা ও পরামর্শ", "narration": "ভুয়া মাধ্যম এড়িয়ে অফিসিয়াল তথ্য যাচাই করে সিদ্ধান্ত নেওয়া সবচেয়ে নিরাপদ।"},
     ]
-    queue_headers = [
-        "Topic ID", "Title", "Script", "Image URLs", "Status",
-        "Video URL", "Release URL", "Telegram Msg ID", "Scheduled Time", "Updated At"
-    ]
+    full_script = " ".join(s["narration"] for s in sample_scenes)
 
-    ws_prod = ensure_worksheet(sh, "Video Production", prod_headers)
-    ws_queue = ensure_worksheet(sh, "LongVideoQueue", queue_headers)
-
-    upsert_row_by_topic_id(ws_prod, topic_id, [
-        topic_id, title, "RENDERING_16_9", "", "",
-        "Rendering", "Pending", f"{BRAND_NAME} pipeline rendering in progress",
-        now_dhaka_str(), "", "", "PENDING"
-    ])
-    upsert_row_by_topic_id(ws_queue, topic_id, [
-        topic_id, title, script_text, "", "RENDERING",
-        "", "", "", "", now_dhaka_str()
-    ])
-
-    chunks = split_script_into_chunks(script_text)
-    if not chunks:
-        raise RuntimeError(f"Empty voiceover script for Topic ID: {topic_id}")
-
-    work_dir = Path(tempfile.mkdtemp(prefix=f"hbi_long_{topic_id}_"))
-    try:
-        audio_wav = synthesize_voiceover_edge_tts(chunks, voice_name, work_dir)
-        duration_sec = get_media_duration_seconds(audio_wav)
-        mp4_path = render_16_9_video(topic_id, title, scene_plan_text, audio_wav, work_dir)
-        gh_res = upload_video_to_github_release(mp4_path, topic_id, title)
-
-        mins = int(duration_sec // 60)
-        secs = int(duration_sec % 60)
-        dur_str = f"{mins}m {secs}s"
-        word_count = len(sanitize_bangla_tts_text(script_text).split())
-
-        tg_msg_id = send_telegram_4_button_review(
-            topic_id=topic_id,
-            title=title,
-            word_count=word_count,
-            duration_sec=duration_sec,
-            video_url=gh_res["video_url"],
-            release_url=gh_res["release_url"],
-            video_path=mp4_path,
-        )
-
-        upsert_row_by_topic_id(ws_prod, topic_id, [
-            topic_id,
-            title,
-            "READY_FOR_REVIEW",
-            gh_res["video_url"],
-            dur_str,
-            "PASSED",
-            "Pending Telegram Review",
-            f"Uploaded to GitHub Release ({gh_res['tag_name']}); {BRAND_NAME} 16:9 pipeline",
-            now_dhaka_str(),
-            gh_res["release_id"],
-            gh_res["video_url"],
-            "ACTIVE",
-        ])
-
-        upsert_row_by_topic_id(ws_queue, topic_id, [
-            topic_id,
-            title,
-            script_text,
-            "",
-            "READY_FOR_REVIEW",
-            gh_res["video_url"],
-            gh_res["release_url"],
-            tg_msg_id,
-            "",
-            now_dhaka_str(),
-        ])
-
-        log_msg(f"Completed 16:9 pipeline for {topic_id}: {gh_res['video_url']}")
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
-
-
-def main() -> int:
-    topic_filter = get_env_any("TOPIC_ID", required=False).upper()
-    voice_name = get_env_any("VOICE_NAME", required=False) or DEFAULT_VOICES[0]
-    max_videos = max(int(get_env_any("MAX_VIDEOS", required=False) or "1"), 1)
-
-    gc = get_gspread_client()
-    sh = open_spreadsheet(gc)
-
-    ws_scripts = sh.worksheet("Video Script")
-    script_records = ws_scripts.get_all_records()
-
-    ws_prod = ensure_worksheet(sh, "Video Production", [
-        "Topic ID", "Video Title", "Production Status", "Video Link", "Duration",
-        "QC Status", "Approval Status", "Notes", "Updated Date", "Release ID",
-        "Video URL", "Cleanup Status"
-    ])
-    prod_records = ws_prod.get_all_records()
-    prod_by_tid = {str(r.get("Topic ID", "")).strip().upper(): r for r in prod_records if r.get("Topic ID")}
-
-    candidates = []
-    for rec in script_records:
-        tid = str(rec.get("Topic ID", "")).strip()
-        if not tid:
-            continue
-        tid_upper = tid.upper()
-        if topic_filter and tid_upper != topic_filter:
-            continue
-
-        existing_prod = prod_by_tid.get(tid_upper, {})
-        prod_status = str(existing_prod.get("Production Status", "")).strip().upper()
-        approval_status = str(existing_prod.get("Approval Status", "")).strip().upper()
-
-        if approval_status == "REJECTED" or prod_status == "REJECTED":
-            continue
-
-        if topic_filter:
-            candidates.append(rec)
-            break
-
-        if prod_status in ("", "QUEUED FOR GITHUB ACTIONS", "REGENERATE_REQUESTED"):
-            candidates.append(rec)
-            if len(candidates) >= max_videos:
-                break
-
-    if not candidates:
-        log_msg("No pending Video Script rows found to render.")
-        return 0
-
-    for rec in candidates:
-        tid = str(rec.get("Topic ID", "")).strip()
-        title = str(rec.get("Video Title", tid)).strip() or tid
-        script_text = str(rec.get("Voiceover Script", "")).strip()
-        scene_plan_text = str(rec.get("Scene Plan", "")).strip()
-
-        try:
-            process_single_job(sh, tid, title, script_text, scene_plan_text, voice_name)
-        except Exception as exc:
-            log_msg(f"Error processing {tid}: {exc}", "ERROR")
-            upsert_row_by_topic_id(ws_prod, tid, [
-                tid, title, "FAILED", "", "",
-                "FAILED", "Error", str(exc)[:500],
-                now_dhaka_str(), "", "", "PENDING_CLEANUP"
-            ])
-            raise
-
-    return 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        voice_mp3 = os.path.join(tmpdir, "voice.mp3")
+        generate_voiceover(full_script, voice_mp3, voice_name=VOICE_NAME)
+        out_mp4 = os.path.join(tmpdir, "homebdinfo_long_video.mp4")
+        assemble_video(sample_scenes, voice_mp3, out_mp4, tmpdir)
+        print(f"Generated successfully with {BRAND_NAME}: {out_mp4}")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run_pipeline()
