@@ -1087,41 +1087,102 @@ def _build_cinematic_backdrop_16x9(seed_clip: Optional[str], work_dir: str) -> I
 
 
 def create_minimal_watermark_png(out_path: str):
-    bn_font = find_font(BENGALI_FONT_PATHS, 24)
-    en_font = find_font(LATIN_FONT_PATHS, 24)
+    bn_font = find_font(BENGALI_FONT_PATHS, 23)
+    en_font = find_font(LATIN_FONT_PATHS, 23)
     probe_img = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
     pdraw = ImageDraw.Draw(probe_img)
     txt_w = measure_mixed_text_width(pdraw, BRAND_NAME_EN, bn_font, en_font)
 
     has_logo = os.path.exists(LOGO_FILE)
-    logo_space = 52 if has_logo else 0
-    w = max(230, logo_space + txt_w + 38)
-    h = 56
+    logo_badge_size = 38 if has_logo else 0
+    logo_space = 48 if has_logo else 0
+    w = max(226, logo_space + txt_w + 36)
+    h = 52
 
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
+
+    # Glassy translucent pill container
     draw.rounded_rectangle(
-        [2, 2, w - 2, h - 2],
+        [1, 1, w - 1, h - 1],
         radius=26,
-        fill=(255, 255, 255, 165),
-        outline=(15, 23, 42, 55),
+        fill=(255, 255, 255, 138),
+        outline=(255, 255, 255, 210),
         width=1,
     )
+    draw.rounded_rectangle(
+        [2, 2, w - 2, h - 2],
+        radius=25,
+        outline=(15, 23, 42, 42),
+        width=1,
+    )
+
     text_x = 18
     if has_logo:
         try:
-            logo = Image.open(LOGO_FILE).convert("RGBA")
-            lw = 34
-            lh = int(logo.height * (lw / logo.width))
-            logo = logo.resize((lw, lh), Image.Resampling.LANCZOS)
-            logo.putalpha(190)
-            img.paste(logo, (10, (h - lh) // 2), logo)
-            text_x = 52
+            raw_logo = Image.open(LOGO_FILE).convert("RGBA")
+            # Crop non-transparent bounding box if present so there are no extra outer margins
+            bbox = raw_logo.getbbox()
+            if bbox:
+                raw_logo = raw_logo.crop(bbox)
+
+            target_inner = 28
+            ratio = min(target_inner / float(max(1, raw_logo.width)), target_inner / float(max(1, raw_logo.height)))
+            lw = max(16, int(round(raw_logo.width * ratio)))
+            lh = max(16, int(round(raw_logo.height * ratio)))
+            resized_logo = raw_logo.resize((lw, lh), Image.Resampling.LANCZOS)
+
+            # Circular mask so the logo never looks boxy/square
+            mask = Image.new("L", (lw, lh), 0)
+            mdraw = ImageDraw.Draw(mask)
+            mdraw.ellipse([0, 0, lw - 1, lh - 1], fill=255)
+
+            # Blend circular logo onto a crisp white/transparent medallion
+            medallion = Image.new("RGBA", (logo_badge_size, logo_badge_size), (0, 0, 0, 0))
+            med_draw = ImageDraw.Draw(medallion)
+            med_draw.ellipse(
+                [0, 0, logo_badge_size - 1, logo_badge_size - 1],
+                fill=(255, 255, 255, 225),
+                outline=(22, 163, 74, 145),
+                width=2,
+            )
+
+            circ_logo = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+            circ_logo.paste(resized_logo, (0, 0), mask)
+
+            # Preserve original alpha while softening slightly for clean watermark integration
+            r_ch, g_ch, b_ch, a_ch = circ_logo.split()
+            soft_a = a_ch.point(lambda v: int(v * 0.92))
+            circ_logo = Image.merge("RGBA", (r_ch, g_ch, b_ch, soft_a))
+
+            paste_x = (logo_badge_size - lw) // 2
+            paste_y = (logo_badge_size - lh) // 2
+            medallion.paste(circ_logo, (paste_x, paste_y), circ_logo)
+
+            badge_y = (h - logo_badge_size) // 2
+            img.paste(medallion, (8, badge_y), medallion)
+            text_x = 8 + logo_badge_size + 10
+
+            raw_logo.close()
+            resized_logo.close()
+            circ_logo.close()
+            medallion.close()
         except Exception:
             pass
-    render_mixed_text_line(draw, text_x, 14, BRAND_NAME_EN, bn_font, en_font, fill=(15, 23, 42, 185))
-    img.save(out_path, "PNG")
 
+    # Subtle light halo behind text for crisp legibility over both dark and light footage
+    render_mixed_text_line(
+        draw,
+        text_x,
+        13,
+        BRAND_NAME_EN,
+        bn_font,
+        en_font,
+        fill=(15, 23, 42, 215),
+        stroke_width=1,
+        stroke_fill=(255, 255, 255, 165),
+    )
+    img.save(out_path, "PNG")
 
 def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
     canvas_w = 1760
