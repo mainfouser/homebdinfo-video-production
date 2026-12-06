@@ -1185,12 +1185,12 @@ def create_hook_banner_clip(
     duration: float = HOOK_DURATION,
 ):
     safe_dur = max(1.5, float(duration))
-    n_frames = max(1, int(round(safe_dur * FPS)))
+    n_frames = max(1, int(round(safe_dur * 15)))
     hook_frames_dir = os.path.join(work_dir, "hook_anim_frames")
     os.makedirs(hook_frames_dir, exist_ok=True)
 
     bg = _build_cinematic_backdrop_16x9(seed_clip, work_dir)
-    scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 82))
+    scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (15, 23, 42, 68))
     backdrop = Image.alpha_composite(bg, scrim)
     bg.close()
     scrim.close()
@@ -1203,61 +1203,69 @@ def create_hook_banner_clip(
     bn_h = find_font(BENGALI_FONT_PATHS, 38)
     en_h = find_font(LATIN_FONT_PATHS, 36)
 
-    bn_badge = find_font(BENGALI_FONT_PATHS, 24)
-    en_badge = find_font(LATIN_FONT_PATHS, 24)
-    bn_tag = find_font(BENGALI_FONT_PATHS, 26)
-    en_tag = find_font(LATIN_FONT_PATHS, 26)
+    bn_badge = find_font(BENGALI_FONT_PATHS, 23)
+    en_badge = find_font(LATIN_FONT_PATHS, 23)
+    bn_ticker = find_font(BENGALI_FONT_PATHS, 24)
+    en_ticker = find_font(LATIN_FONT_PATHS, 24)
 
     probe_draw = ImageDraw.Draw(backdrop)
     t_lines = wrap_text_by_pixel(probe_draw, clean_title, bn_t, en_t, VIDEO_WIDTH - 420)[:2]
     h_lines = wrap_text_by_pixel(probe_draw, clean_hook, bn_h, en_h, VIDEO_WIDTH - 440)[:2]
 
-    card_w = 1540
-    card_h = 92 + len(t_lines) * 76 + 34 + len(h_lines) * 54 + 54
+    card_w = 1560
+    card_h = 110 + len(t_lines) * 76 + 38 + len(h_lines) * 54 + 62
     card_x0 = (VIDEO_WIDTH - card_w) // 2
-    card_y0 = max(135, (VIDEO_HEIGHT - card_h) // 2 - 20)
+    card_y0 = max(115, (VIDEO_HEIGHT - card_h) // 2 - 25)
     card_x1 = card_x0 + card_w
     card_y1 = card_y0 + card_h
 
     for f_idx in range(n_frames):
-        t_sec = f_idx / FPS
+        t_sec = f_idx / 15.0
         e_card = _smooth_ease_out(min(1.0, t_sec / 0.35))
-        e_title = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.15) / 0.40)))
-        e_hook = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.35) / 0.45)))
+        e_title = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.14) / 0.40)))
+        e_hook = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.32) / 0.45)))
+        pulse = 0.5 + 0.5 * math.sin(2.0 * math.pi * t_sec * 1.4)
 
         frame = backdrop.copy()
-        y_shift = int((1.0 - e_card) * 26)
-        frame = _draw_soft_drop_shadow(frame, card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift, radius=34, offset_y=14, shadow_alpha=46)
+        y_shift = int((1.0 - e_card) * 28)
+        frame = _draw_soft_drop_shadow(frame, card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift, radius=34, offset_y=14, shadow_alpha=54)
         draw = ImageDraw.Draw(frame)
 
         draw.rounded_rectangle(
             [card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift],
             radius=34,
-            fill=(255, 255, 255, 250),
-            outline=(203, 213, 225, 255),
-            width=2,
+            fill=(255, 255, 255, 252),
+            outline=(220, 38, 38, int(180 + 70 * pulse)),
+            width=3,
         )
         draw.rounded_rectangle(
-            [card_x0 + 18, card_y0 + y_shift + 24, card_x0 + 30, card_y1 + y_shift - 24],
-            radius=6,
+            [card_x0 + 18, card_y0 + y_shift + 24, card_x0 + 32, card_y1 + y_shift - 24],
+            radius=7,
             fill=(220, 38, 38, 255),
         )
 
+        # TV Broadcast Live Hook Badge
+        badge_txt = f"● বিশেষ প্রতিবেদন • {BRAND_NAME}"
+        bw_txt = measure_mixed_text_width(draw, badge_txt, bn_badge, en_badge)
+        b_w = max(290, bw_txt + 48)
+        b_x0 = card_x0 + 54
+        b_y0 = card_y0 + y_shift + 22
+        draw.rounded_rectangle([b_x0, b_y0, b_x0 + b_w, b_y0 + 40], radius=20, fill=(220, 38, 38, 255))
+        render_mixed_text_line(draw, b_x0 + (b_w - bw_txt) // 2, b_y0 + 7, badge_txt, bn_badge, en_badge, fill=(255, 255, 255, 255))
 
-
-        cur_y = card_y0 + y_shift + 52 + int((1.0 - e_title) * 14)
+        cur_y = card_y0 + y_shift + 78 + int((1.0 - e_title) * 16)
         for ln in t_lines:
             lw = measure_mixed_text_width(draw, ln, bn_t, en_t)
             render_two_tone_text_line(draw, (VIDEO_WIDTH - lw) // 2, cur_y, ln, bn_t, en_t, base_fill=(15, 23, 42, 255))
             cur_y += 76
 
         bar_full_w = card_x1 - card_x0 - 220
-        bar_active_w = max(40, int(bar_full_w * min(1.0, (t_sec / max(0.5, safe_dur)) * 1.35)))
+        bar_active_w = max(48, int(bar_full_w * min(1.0, (t_sec / max(0.5, safe_dur)) * 1.35)))
         bar_x0 = (VIDEO_WIDTH - bar_full_w) // 2
         bar_y = cur_y + 4
-        draw.rounded_rectangle([bar_x0, bar_y, bar_x0 + bar_full_w, bar_y + 6], radius=3, fill=(226, 232, 240, 255))
-        draw.rounded_rectangle([bar_x0, bar_y, bar_x0 + bar_active_w, bar_y + 6], radius=3, fill=(22, 163, 74, 255))
-        cur_y += 30 + int((1.0 - e_hook) * 14)
+        draw.rounded_rectangle([bar_x0, bar_y, bar_x0 + bar_full_w, bar_y + 7], radius=3, fill=(226, 232, 240, 255))
+        draw.rounded_rectangle([bar_x0, bar_y, bar_x0 + bar_active_w, bar_y + 7], radius=3, fill=(22, 163, 74, 255))
+        cur_y += 30 + int((1.0 - e_hook) * 16)
 
         for hl in h_lines:
             hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
@@ -1266,7 +1274,12 @@ def create_hook_banner_clip(
             render_two_tone_text_line(draw, hook_row_x + 4, cur_y, hl, bn_h, en_h, base_fill=(30, 41, 59, 255))
             cur_y += 54
 
-
+        # Bottom TV Ticker Strip
+        ticker_h = 46
+        ty0 = VIDEO_HEIGHT - ticker_h - 14
+        draw.rounded_rectangle([90, ty0, VIDEO_WIDTH - 90, ty0 + ticker_h], radius=12, fill=(15, 23, 42, 240))
+        t_label = f"{BRAND_NAME_EN} • সঠিক নিয়ম ও বাস্তব নির্দেশনা"
+        render_mixed_text_line(draw, 116, ty0 + 10, t_label, bn_ticker, en_ticker, fill=(74, 222, 128, 255))
 
         fp = os.path.join(hook_frames_dir, f"hook_{f_idx:04d}.png")
         frame.convert("RGB").save(fp, "PNG")
@@ -1276,10 +1289,10 @@ def create_hook_banner_clip(
     subprocess.run(
         [
             "ffmpeg", "-y", "-threads", "2",
-            "-framerate", str(FPS),
+            "-framerate", "15",
             "-i", os.path.join(hook_frames_dir, "hook_%04d.png"),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.2f}", out_mp4,
+            "-pix_fmt", "yuv420p", "-r", str(FPS), "-t", f"{safe_dur:.2f}", out_mp4,
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -1293,7 +1306,6 @@ def create_hook_banner_clip(
     if os.path.exists(hook_frames_dir):
         os.rmdir(hook_frames_dir)
     gc.collect()
-
 
 def create_thumbnail_motion_clip(
     title: str,
@@ -2044,43 +2056,44 @@ def create_dynamic_topic_graphic_clip(
     bg_footage_clip: Optional[str] = None,
 ) -> Optional[str]:
     try:
-        card_png = os.path.join(work_dir, f"motion_card_16x9_{clip_idx}.png")
+        card_frames_dir = os.path.join(work_dir, f"tv_card_frames_{clip_idx}")
+        os.makedirs(card_frames_dir, exist_ok=True)
         clip_mp4 = os.path.join(work_dir, f"motion_card_16x9_{clip_idx}.mp4")
 
-        img = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
-        scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 70))
-        img = Image.alpha_composite(img, scrim)
+        safe_dur = max(3, int(duration))
+        anim_fps = 12
+        n_frames = max(1, safe_dur * anim_fps)
 
-        card_x0, card_y0 = 150, 180
-        card_x1, card_y1 = VIDEO_WIDTH - 150, VIDEO_HEIGHT - 175
+        layout_mode = clip_idx % 4
+        # Layout 0: Center Broadcast Card (light glass + emerald accent)
+        # Layout 1: Split Left-Right TV Panel (left topic pillar + right animated points)
+        # Layout 2: Dark TV News Studio Card (dark slate + amber/green highlight)
+        # Layout 3: Lower-Third / Wide Briefing Card (top banner + clean bullet rows)
 
-        img = _draw_soft_drop_shadow(img, card_x0, card_y0, card_x1, card_y1, radius=34, offset_y=14, shadow_alpha=42)
-        draw = ImageDraw.Draw(img)
-
-        draw.rounded_rectangle(
-            [card_x0, card_y0, card_x1, card_y1],
-            radius=34,
-            fill=(255, 255, 255, 248),
-            outline=(226, 232, 240, 255),
-            width=2,
-        )
+        if layout_mode == 2:
+            base_bg = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
+            dark_veil = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (15, 23, 42, 175))
+            backdrop = Image.alpha_composite(base_bg, dark_veil)
+            base_bg.close()
+            dark_veil.close()
+        else:
+            base_bg = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
+            light_veil = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 76))
+            backdrop = Image.alpha_composite(base_bg, light_veil)
+            base_bg.close()
+            light_veil.close()
 
         clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
-        bn_h = find_font(BENGALI_FONT_PATHS, 50)
-        en_h = find_font(LATIN_FONT_PATHS, 46)
-        h_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, card_x1 - card_x0 - 140)[:1]
-
-        cur_y = card_y0 + 52
-        for hl in h_lines:
-            hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
-            render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(15, 23, 42, 255))
-            cur_y += 62
-
-        draw.line([(card_x0 + 90, cur_y + 10), (card_x1 - 90, cur_y + 10)], fill=(226, 232, 240, 255), width=2)
-        cur_y += 36
-
+        bn_h = find_font(BENGALI_FONT_PATHS, 48)
+        en_h = find_font(LATIN_FONT_PATHS, 44)
         bn_pt = find_font(BENGALI_FONT_PATHS, 36)
         en_pt = find_font(LATIN_FONT_PATHS, 34)
+        bn_tag = find_font(BENGALI_FONT_PATHS, 23)
+        en_tag = find_font(LATIN_FONT_PATHS, 23)
+
+        probe_draw = ImageDraw.Draw(backdrop)
+        h_lines = wrap_text_by_pixel(probe_draw, clean_head, bn_h, en_h, 1340)[:1]
+
         valid_pts = []
         seen_pt = set()
         for p in bullet_points:
@@ -2095,29 +2108,158 @@ def create_dynamic_topic_graphic_clip(
             if len(valid_pts) >= 2:
                 break
 
-        for pt in valid_pts:
-            if cur_y > card_y1 - 80:
-                break
-            pt_lines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, card_x1 - card_x0 - 190)[:2]
-            _draw_green_checkmark(draw, card_x0 + 86, cur_y + 24, size=19)
-            for pl in pt_lines:
-                render_two_tone_text_line(draw, card_x0 + 122, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
-                cur_y += 48
-            cur_y += 18
+        for f_i in range(n_frames):
+            t_sec = f_i / float(anim_fps)
+            e_panel = _smooth_ease_out(min(1.0, t_sec / 0.35))
+            e_head = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.12) / 0.35)))
+            e_pt1 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.30) / 0.40)))
+            e_pt2 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.55) / 0.40)))
+            pt_eases = [e_pt1, e_pt2]
 
-        img.convert("RGB").save(card_png, "PNG")
-        del img, scrim, draw
+            frame = backdrop.copy()
+            y_off = int((1.0 - e_panel) * 24)
+
+            if layout_mode == 1:
+                # Split Left-Right TV Panel
+                lx0, ly0, lx1, ly1 = 110, 175 + y_off, 630, VIDEO_HEIGHT - 175 + y_off
+                rx0, ry0, rx1, ry1 = 660, 175 + y_off, VIDEO_WIDTH - 110, VIDEO_HEIGHT - 175 + y_off
+                frame = _draw_soft_drop_shadow(frame, lx0, ly0, lx1, ly1, radius=28, offset_y=12, shadow_alpha=42)
+                frame = _draw_soft_drop_shadow(frame, rx0, ry0, rx1, ry1, radius=28, offset_y=12, shadow_alpha=42)
+                draw = ImageDraw.Draw(frame)
+                draw.rounded_rectangle([lx0, ly0, lx1, ly1], radius=28, fill=(15, 23, 42, 248), outline=(34, 197, 94, 220), width=2)
+                draw.rounded_rectangle([rx0, ry0, rx1, ry1], radius=28, fill=(255, 255, 255, 250), outline=(203, 213, 225, 255), width=2)
+
+                pill_txt = f"পয়েন্ট #{clip_idx + 1}"
+                pw = measure_mixed_text_width(draw, pill_txt, bn_tag, en_tag)
+                draw.rounded_rectangle([lx0 + 32, ly0 + 36, lx0 + 32 + pw + 36, ly0 + 74], radius=18, fill=(22, 163, 74, 255))
+                render_mixed_text_line(draw, lx0 + 50, ly0 + 42, pill_txt, bn_tag, en_tag, fill=(255, 255, 255, 255))
+
+                left_head_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, (lx1 - lx0) - 64)[:3]
+                l_y = ly0 + 102 + int((1.0 - e_head) * 12)
+                for lhl in left_head_lines:
+                    render_two_tone_text_line(draw, lx0 + 32, l_y, lhl, bn_h, en_h, base_fill=(255, 255, 255, 255))
+                    l_y += 62
+
+                p_y = ry0 + 56
+                for idx_p, pt in enumerate(valid_pts):
+                    ep = pt_eases[idx_p % len(pt_eases)]
+                    slide_x = int((1.0 - ep) * 32)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (rx1 - rx0) - 130)[:2]
+                    _draw_green_checkmark(draw, rx0 + 44 + slide_x, p_y + 22, size=18)
+                    for pl in plines:
+                        render_two_tone_text_line(draw, rx0 + 78 + slide_x, p_y, pl, bn_pt, en_pt, base_fill=(15, 23, 42, 255))
+                        p_y += 48
+                    p_y += 28
+
+            elif layout_mode == 2:
+                # Dark TV News Studio Card
+                cx0, cy0, cx1, cy1 = 150, 175 + y_off, VIDEO_WIDTH - 150, VIDEO_HEIGHT - 175 + y_off
+                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=32, offset_y=14, shadow_alpha=60)
+                draw = ImageDraw.Draw(frame)
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=32, fill=(30, 41, 59, 248), outline=(245, 158, 11, 220), width=2)
+                draw.rounded_rectangle([cx0 + 18, cy0 + 24, cx0 + 30, cy1 - 24], radius=6, fill=(245, 158, 11, 255))
+
+                cur_y = cy0 + 48 + int((1.0 - e_head) * 14)
+                for hl in h_lines:
+                    hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
+                    render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(255, 255, 255, 255))
+                    cur_y += 62
+
+                draw.line([(cx0 + 90, cur_y + 8), (cx1 - 90, cur_y + 8)], fill=(71, 85, 105, 255), width=2)
+                cur_y += 34
+
+                for idx_p, pt in enumerate(valid_pts):
+                    ep = pt_eases[idx_p % len(pt_eases)]
+                    slide_x = int((1.0 - ep) * 28)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 190)[:2]
+                    _draw_green_checkmark(draw, cx0 + 84 + slide_x, cur_y + 22, size=18)
+                    for pl in plines:
+                        render_two_tone_text_line(draw, cx0 + 120 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(241, 245, 249, 255))
+                        cur_y += 48
+                    cur_y += 18
+
+            elif layout_mode == 3:
+                # Lower-Third / Wide Briefing Card
+                cx0, cy0, cx1, cy1 = 130, 210 + y_off, VIDEO_WIDTH - 130, VIDEO_HEIGHT - 190 + y_off
+                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=30, offset_y=12, shadow_alpha=44)
+                draw = ImageDraw.Draw(frame)
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=30, fill=(255, 255, 255, 250), outline=(14, 165, 233, 210), width=2)
+                draw.rounded_rectangle([cx0, cy0, cx1, cy0 + 82], radius=30, fill=(15, 23, 42, 255))
+                draw.rectangle([cx0, cy0 + 50, cx1, cy0 + 82], fill=(15, 23, 42, 255))
+
+                cur_y = cy0 + 16 + int((1.0 - e_head) * 10)
+                for hl in h_lines:
+                    hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
+                    render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(255, 255, 255, 255))
+
+                cur_y = cy0 + 114
+                for idx_p, pt in enumerate(valid_pts):
+                    ep = pt_eases[idx_p % len(pt_eases)]
+                    slide_x = int((1.0 - ep) * 28)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 180)[:2]
+                    _draw_green_checkmark(draw, cx0 + 78 + slide_x, cur_y + 22, size=18)
+                    for pl in plines:
+                        render_two_tone_text_line(draw, cx0 + 114 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
+                        cur_y += 48
+                    cur_y += 20
+
+            else:
+                # Layout 0: Center Broadcast Card
+                cx0, cy0, cx1, cy1 = 150, 180 + y_off, VIDEO_WIDTH - 150, VIDEO_HEIGHT - 175 + y_off
+                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=34, offset_y=14, shadow_alpha=44)
+                draw = ImageDraw.Draw(frame)
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=34, fill=(255, 255, 255, 250), outline=(22, 163, 74, 180), width=2)
+
+                cur_y = cy0 + 50 + int((1.0 - e_head) * 14)
+                for hl in h_lines:
+                    hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
+                    render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(15, 23, 42, 255))
+                    cur_y += 62
+
+                draw.line([(cx0 + 90, cur_y + 10), (cx1 - 90, cur_y + 10)], fill=(226, 232, 240, 255), width=2)
+                cur_y += 36
+
+                for idx_p, pt in enumerate(valid_pts):
+                    ep = pt_eases[idx_p % len(pt_eases)]
+                    slide_x = int((1.0 - ep) * 28)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 190)[:2]
+                    _draw_green_checkmark(draw, cx0 + 86 + slide_x, cur_y + 24, size=19)
+                    for pl in plines:
+                        render_two_tone_text_line(draw, cx0 + 122 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
+                        cur_y += 48
+                    cur_y += 18
+
+            fp = os.path.join(card_frames_dir, f"cframe_{f_i:04d}.png")
+            frame.convert("RGB").save(fp, "PNG")
+            del frame, draw
+
+        backdrop.close()
+
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-threads", "2",
+                "-framerate", str(anim_fps),
+                "-i", os.path.join(card_frames_dir, "cframe_%04d.png"),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p", "-r", str(FPS), "-t", f"{safe_dur:.2f}", clip_mp4,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        for fn in os.listdir(card_frames_dir):
+            fp = os.path.join(card_frames_dir, fn)
+            if os.path.exists(fp):
+                os.remove(fp)
+        if os.path.exists(card_frames_dir):
+            os.rmdir(card_frames_dir)
         gc.collect()
 
-        _encode_lightweight_motion_clip_16x9(card_png, clip_mp4, duration=duration)
-        if os.path.exists(card_png):
-            os.remove(card_png)
-        gc.collect()
         return clip_mp4 if (os.path.exists(clip_mp4) and os.path.getsize(clip_mp4) > 1024) else None
     except Exception as exc:
         print(f"Warning: dynamic topic graphic clip error: {exc}")
         return None
-
 
 def create_cinematic_scene_clip(
     title: str,
