@@ -1696,6 +1696,118 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
 # ---------------------------------------------------------
 # 6. HOMEBDINFO LIVE AD-FREE SCREENSHOT, STOCK & KEY-POINT CARDS
 # ---------------------------------------------------------
+def _extract_animated_frames_from_clip(
+    clip_path: Optional[str],
+    work_dir: str,
+    target_count: int = 12,
+    out_w: int = 640,
+    out_h: int = 360,
+    prefix: str = "subclip",
+) -> List[Image.Image]:
+    frames_out: List[Image.Image] = []
+    if not clip_path or not os.path.exists(clip_path) or os.path.getsize(clip_path) < 1024:
+        return frames_out
+
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip_path],
+        capture_output=True, text=True
+    )
+    try:
+        cdur = max(0.5, float(probe.stdout.strip()))
+    except Exception:
+        cdur = 5.0
+
+    tmp_dir = os.path.join(work_dir, f"{prefix}_{int(time.time()*1000)}_{random.randint(100,999)}")
+    os.makedirs(tmp_dir, exist_ok=True)
+    try:
+        fps_sample = max(1.0, min(4.0, target_count / max(0.5, cdur)))
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-threads", "2",
+                "-i", clip_path,
+                "-vf", f"fps={fps_sample:.2f},scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}",
+                "-vframes", str(max(1, target_count)),
+                os.path.join(tmp_dir, "f_%03d.png"),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for fn in sorted(os.listdir(tmp_dir)):
+            fp = os.path.join(tmp_dir, fn)
+            if os.path.exists(fp) and os.path.getsize(fp) > 0:
+                with Image.open(fp) as im:
+                    frames_out.append(im.convert("RGBA"))
+            try:
+                os.remove(fp)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        if os.path.exists(tmp_dir):
+            try:
+                os.rmdir(tmp_dir)
+            except Exception:
+                pass
+
+    return frames_out
+
+
+def create_motion_footage_clip(
+    clip_path: str,
+    work_dir: str,
+    clip_idx: int,
+    duration: int = 6,
+) -> Optional[str]:
+    """Full-screen footage clip enhanced with YouTube-style motion graphics (subtle zoom/pan, corner accent bar & light flare)."""
+    if not clip_path or not os.path.exists(clip_path) or os.path.getsize(clip_path) < 1024:
+        return None
+    try:
+        out_mp4 = os.path.join(work_dir, f"motion_footage_16x9_{clip_idx}.mp4")
+        safe_dur = max(2, int(duration))
+        total_frames = max(1, safe_dur * FPS)
+        zoom_dir = clip_idx % 3
+        if zoom_dir == 0:
+            z_expr = f"min(1.08,1.0+0.08*(on/{max(1, total_frames - 1)}))"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = "ih/2-(ih/zoom/2)"
+        elif zoom_dir == 1:
+            z_expr = f"max(1.0,1.07-0.07*(on/{max(1, total_frames - 1)}))"
+            x_expr = f"(iw-iw/zoom)*((on)/{max(1, total_frames - 1)})"
+            y_expr = "ih/2-(ih/zoom/2)"
+        else:
+            z_expr = f"min(1.07,1.0+0.07*(on/{max(1, total_frames - 1)}))"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = f"(ih-ih/zoom)*((on)/{max(1, total_frames - 1)})"
+
+        vf_chain = (
+            f"scale=2112:1188:force_original_aspect_ratio=increase,"
+            f"crop=2112:1188,"
+            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={total_frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={FPS},"
+            f"eq=brightness=0.03:contrast=1.08:saturation=1.08,"
+            f"drawbox=x=0:y=ih-8:w='iw*(t/{safe_dur:.2f})':h=8:color=#22C55E@0.85:t=fill,"
+            f"format=yuv420p"
+        )
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-threads", "2",
+                "-stream_loop", "-1", "-i", clip_path,
+                "-vf", vf_chain,
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-r", str(FPS), "-t", f"{safe_dur:.2f}", out_mp4,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 1024:
+            return out_mp4
+    except Exception:
+        pass
+    return clip_path
+
+
 def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: int = 9):
     safe_dur = max(1, int(duration))
     total_frames = max(1, safe_dur * FPS)
@@ -2137,34 +2249,39 @@ def create_dynamic_topic_graphic_clip(
         n_frames = max(1, safe_dur * anim_fps)
 
         layout_mode = clip_idx % 4
-        # Layout 0: Center Broadcast Card (light glass + emerald accent)
-        # Layout 1: Split Left-Right TV Panel (left topic pillar + right animated points)
-        # Layout 2: Dark TV News Studio Card (dark slate + amber/green highlight)
-        # Layout 3: Lower-Third / Wide Briefing Card (top banner + clean bullet rows)
+        # Layout 0: YouTube Split Showcase Card (left live animated footage window + right clean card)
+        # Layout 1: Dark Studio Motion Card (full-bleed blurred live footage + dark glass card + live preview PIP)
+        # Layout 2: Modern Floating Card + Top Footage Strip (animated footage strip + crisp bullet points)
+        # Layout 3: Wide Briefing Card with Embedded Footage Box (right/left embedded footage + animated accent bar)
 
-        if layout_mode == 2:
-            base_bg = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
-            dark_veil = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (15, 23, 42, 175))
-            backdrop = Image.alpha_composite(base_bg, dark_veil)
-            base_bg.close()
-            dark_veil.close()
-        else:
-            base_bg = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
-            light_veil = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (255, 255, 255, 76))
-            backdrop = Image.alpha_composite(base_bg, light_veil)
-            base_bg.close()
-            light_veil.close()
+        base_bg = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
+        veil_alpha = 148 if layout_mode == 1 else 78
+        veil_col = (15, 23, 42, veil_alpha) if layout_mode == 1 else (255, 255, 255, veil_alpha)
+        veil = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), veil_col)
+        backdrop = Image.alpha_composite(base_bg, veil)
+        base_bg.close()
+        veil.close()
+
+        # Extract animated footage frames for inside-card / PiP footage window
+        pip_frames = _extract_animated_frames_from_clip(
+            bg_footage_clip,
+            work_dir=work_dir,
+            target_count=min(16, max(4, n_frames // 2)),
+            out_w=640,
+            out_h=380,
+            prefix=f"card_pip_{clip_idx}",
+        )
 
         clean_head = _build_card_subheadline(headline, bullet_points, clip_idx)
-        bn_h = find_font(BENGALI_FONT_PATHS, 48)
-        en_h = find_font(LATIN_FONT_PATHS, 44)
-        bn_pt = find_font(BENGALI_FONT_PATHS, 36)
-        en_pt = find_font(LATIN_FONT_PATHS, 34)
-        bn_tag = find_font(BENGALI_FONT_PATHS, 23)
-        en_tag = find_font(LATIN_FONT_PATHS, 23)
+        bn_h = find_font(BENGALI_FONT_PATHS, 46)
+        en_h = find_font(LATIN_FONT_PATHS, 42)
+        bn_pt = find_font(BENGALI_FONT_PATHS, 34)
+        en_pt = find_font(LATIN_FONT_PATHS, 32)
+        bn_small = find_font(BENGALI_FONT_PATHS, 22)
+        en_small = find_font(LATIN_FONT_PATHS, 22)
 
         probe_draw = ImageDraw.Draw(backdrop)
-        h_lines = wrap_text_by_pixel(probe_draw, clean_head, bn_h, en_h, 1340)[:1]
+        h_lines = wrap_text_by_pixel(probe_draw, clean_head, bn_h, en_h, 1120)[:2]
 
         valid_pts = []
         seen_pt = set()
@@ -2182,124 +2299,194 @@ def create_dynamic_topic_graphic_clip(
 
         for f_i in range(n_frames):
             t_sec = f_i / float(anim_fps)
+            prog = min(1.0, max(0.0, t_sec / max(0.5, float(safe_dur))))
             e_panel = _smooth_ease_out(min(1.0, t_sec / 0.35))
             e_head = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.12) / 0.35)))
-            e_pt1 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.30) / 0.40)))
-            e_pt2 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.55) / 0.40)))
+            e_pt1 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.28) / 0.38)))
+            e_pt2 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.50) / 0.38)))
             pt_eases = [e_pt1, e_pt2]
 
+            # Subtle floating motion graphic orbs in background
+            orb_drift = int(18 * math.sin(2.0 * math.pi * t_sec * 0.45))
             frame = backdrop.copy()
+            orb_layer = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
+            odraw = ImageDraw.Draw(orb_layer)
+            odraw.ellipse([120 + orb_drift, 90, 340 + orb_drift, 310], fill=(34, 197, 94, 34))
+            odraw.ellipse([VIDEO_WIDTH - 360 - orb_drift, VIDEO_HEIGHT - 320, VIDEO_WIDTH - 120 - orb_drift, VIDEO_HEIGHT - 80], fill=(59, 130, 246, 36))
+            orb_layer = orb_layer.filter(ImageFilter.GaussianBlur(radius=22))
+            frame = Image.alpha_composite(frame, orb_layer)
+            orb_layer.close()
+
+            pip_im = pip_frames[f_i % len(pip_frames)] if pip_frames else None
             y_off = int((1.0 - e_panel) * 24)
 
-            if layout_mode == 1:
-                # Split Left-Right TV Panel
-                lx0, ly0, lx1, ly1 = 110, 175 + y_off, 630, VIDEO_HEIGHT - 175 + y_off
-                rx0, ry0, rx1, ry1 = 660, 175 + y_off, VIDEO_WIDTH - 110, VIDEO_HEIGHT - 175 + y_off
-                frame = _draw_soft_drop_shadow(frame, lx0, ly0, lx1, ly1, radius=28, offset_y=12, shadow_alpha=42)
-                frame = _draw_soft_drop_shadow(frame, rx0, ry0, rx1, ry1, radius=28, offset_y=12, shadow_alpha=42)
+            if layout_mode == 0:
+                # Left Live Footage Card + Right Clean Briefing Card
+                fx0, fy0, fx1, fy1 = 96, 170 + y_off, 736, VIDEO_HEIGHT - 170 + y_off
+                cx0, cy0, cx1, cy1 = 768, 170 + y_off, VIDEO_WIDTH - 96, VIDEO_HEIGHT - 170 + y_off
+
+                frame = _draw_soft_drop_shadow(frame, fx0, fy0, fx1, fy1, radius=28, offset_y=12, shadow_alpha=46)
+                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=28, offset_y=12, shadow_alpha=46)
                 draw = ImageDraw.Draw(frame)
-                draw.rounded_rectangle([lx0, ly0, lx1, ly1], radius=28, fill=(15, 23, 42, 248), outline=(34, 197, 94, 220), width=2)
-                draw.rounded_rectangle([rx0, ry0, rx1, ry1], radius=28, fill=(255, 255, 255, 250), outline=(203, 213, 225, 255), width=2)
 
-                left_head_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, (lx1 - lx0) - 64)[:3]
-                l_y = ly0 + 54 + int((1.0 - e_head) * 12)
-                for lhl in left_head_lines:
-                    render_two_tone_text_line(draw, lx0 + 32, l_y, lhl, bn_h, en_h, base_fill=(255, 255, 255, 255))
-                    l_y += 62
+                fw, fh = fx1 - fx0, fy1 - fy0
+                draw.rounded_rectangle([fx0, fy0, fx1, fy1], radius=28, fill=(15, 23, 42, 255), outline=(255, 255, 255, 220), width=3)
+                if pip_im is not None:
+                    resized_pip = pip_im.resize((fw - 16, fh - 16), Image.Resampling.LANCZOS)
+                    mask = Image.new("L", (fw - 16, fh - 16), 0)
+                    mdraw = ImageDraw.Draw(mask)
+                    mdraw.rounded_rectangle([0, 0, fw - 17, fh - 17], radius=22, fill=255)
+                    frame.paste(resized_pip, (fx0 + 8, fy0 + 8), mask)
+                    resized_pip.close()
+                    mask.close()
+                    draw = ImageDraw.Draw(frame)
 
-                p_y = ry0 + 56
-                for idx_p, pt in enumerate(valid_pts):
-                    ep = pt_eases[idx_p % len(pt_eases)]
-                    slide_x = int((1.0 - ep) * 32)
-                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (rx1 - rx0) - 130)[:2]
-                    _draw_green_checkmark(draw, rx0 + 44 + slide_x, p_y + 22, size=18)
-                    for pl in plines:
-                        render_two_tone_text_line(draw, rx0 + 78 + slide_x, p_y, pl, bn_pt, en_pt, base_fill=(15, 23, 42, 255))
-                        p_y += 48
-                    p_y += 28
+                # Motion graphics progress bar inside footage card bottom
+                bar_w = int((fw - 56) * prog)
+                draw.rounded_rectangle([fx0 + 28, fy1 - 30, fx1 - 28, fy1 - 20], radius=5, fill=(255, 255, 255, 80))
+                if bar_w > 6:
+                    draw.rounded_rectangle([fx0 + 28, fy1 - 30, fx0 + 28 + bar_w, fy1 - 20], radius=5, fill=(74, 222, 128, 245))
 
-            elif layout_mode == 2:
-                # Dark TV News Studio Card
-                cx0, cy0, cx1, cy1 = 150, 175 + y_off, VIDEO_WIDTH - 150, VIDEO_HEIGHT - 175 + y_off
-                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=32, offset_y=14, shadow_alpha=60)
-                draw = ImageDraw.Draw(frame)
-                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=32, fill=(30, 41, 59, 248), outline=(245, 158, 11, 220), width=2)
-                draw.rounded_rectangle([cx0 + 18, cy0 + 24, cx0 + 30, cy1 - 24], radius=6, fill=(245, 158, 11, 255))
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=28, fill=(255, 255, 255, 250), outline=(203, 213, 225, 255), width=2)
+                draw.rounded_rectangle([cx0 + 24, cy0 + 26, cx1 - 24, cy0 + 34], radius=4, fill=(226, 232, 240, 255))
+                draw.rounded_rectangle([cx0 + 24, cy0 + 26, cx0 + 24 + int((cx1 - cx0 - 48) * max(0.15, prog)), cy0 + 34], radius=4, fill=(22, 163, 74, 255))
 
-                cur_y = cy0 + 48 + int((1.0 - e_head) * 14)
+                cur_y = cy0 + 56 + int((1.0 - e_head) * 12)
                 for hl in h_lines:
-                    hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
-                    render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(255, 255, 255, 255))
-                    cur_y += 62
+                    render_two_tone_text_line(draw, cx0 + 42, cur_y, hl, bn_h, en_h, base_fill=(15, 23, 42, 255))
+                    cur_y += 58
 
-                draw.line([(cx0 + 90, cur_y + 8), (cx1 - 90, cur_y + 8)], fill=(71, 85, 105, 255), width=2)
+                draw.line([(cx0 + 42, cur_y + 12), (cx1 - 42, cur_y + 12)], fill=(226, 232, 240, 255), width=2)
                 cur_y += 34
 
                 for idx_p, pt in enumerate(valid_pts):
                     ep = pt_eases[idx_p % len(pt_eases)]
                     slide_x = int((1.0 - ep) * 28)
-                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 190)[:2]
-                    _draw_green_checkmark(draw, cx0 + 84 + slide_x, cur_y + 22, size=18)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 135)[:2]
+                    _draw_green_checkmark(draw, cx0 + 58 + slide_x, cur_y + 22, size=18)
                     for pl in plines:
-                        render_two_tone_text_line(draw, cx0 + 120 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(241, 245, 249, 255))
-                        cur_y += 48
+                        render_two_tone_text_line(draw, cx0 + 92 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
+                        cur_y += 46
                     cur_y += 18
 
-            elif layout_mode == 3:
-                # Lower-Third / Wide Briefing Card
-                cx0, cy0, cx1, cy1 = 130, 210 + y_off, VIDEO_WIDTH - 130, VIDEO_HEIGHT - 190 + y_off
-                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=30, offset_y=12, shadow_alpha=44)
+            elif layout_mode == 1:
+                # Dark Studio Card + Bottom-Right Animated Footage PIP
+                cx0, cy0, cx1, cy1 = 110, 155 + y_off, VIDEO_WIDTH - 110, VIDEO_HEIGHT - 155 + y_off
+                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=32, offset_y=14, shadow_alpha=60)
                 draw = ImageDraw.Draw(frame)
-                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=30, fill=(255, 255, 255, 250), outline=(14, 165, 233, 210), width=2)
-                draw.rounded_rectangle([cx0, cy0, cx1, cy0 + 82], radius=30, fill=(15, 23, 42, 255))
-                draw.rectangle([cx0, cy0 + 50, cx1, cy0 + 82], fill=(15, 23, 42, 255))
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=32, fill=(15, 23, 42, 246), outline=(59, 130, 246, 200), width=2)
+                draw.rounded_rectangle([cx0 + 20, cy0 + 28, cx0 + 32, cy1 - 28], radius=6, fill=(59, 130, 246, 255))
 
-                cur_y = cy0 + 16 + int((1.0 - e_head) * 10)
-                for hl in h_lines:
-                    hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
-                    render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(255, 255, 255, 255))
+                text_col_max_w = (cx1 - cx0) - 620
+                cur_y = cy0 + 52 + int((1.0 - e_head) * 12)
+                for hl in wrap_text_by_pixel(draw, clean_head, bn_h, en_h, text_col_max_w)[:2]:
+                    render_two_tone_text_line(draw, cx0 + 64, cur_y, hl, bn_h, en_h, base_fill=(255, 255, 255, 255))
+                    cur_y += 58
 
-                cur_y = cy0 + 114
+                cur_y += 22
                 for idx_p, pt in enumerate(valid_pts):
                     ep = pt_eases[idx_p % len(pt_eases)]
-                    slide_x = int((1.0 - ep) * 28)
-                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 180)[:2]
+                    slide_x = int((1.0 - ep) * 24)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, text_col_max_w - 60)[:2]
                     _draw_green_checkmark(draw, cx0 + 78 + slide_x, cur_y + 22, size=18)
                     for pl in plines:
-                        render_two_tone_text_line(draw, cx0 + 114 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
-                        cur_y += 48
-                    cur_y += 20
+                        render_two_tone_text_line(draw, cx0 + 112 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(241, 245, 249, 255))
+                        cur_y += 46
+                    cur_y += 18
 
-            else:
-                # Layout 0: Center Broadcast Card
-                cx0, cy0, cx1, cy1 = 150, 180 + y_off, VIDEO_WIDTH - 150, VIDEO_HEIGHT - 175 + y_off
-                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=34, offset_y=14, shadow_alpha=44)
+                # Embedded footage window on right side of dark card
+                px0, py0, px1, py1 = cx1 - 510, cy0 + 76, cx1 - 44, cy1 - 76
+                pw, ph = px1 - px0, py1 - py0
+                draw.rounded_rectangle([px0 - 3, py0 - 3, px1 + 3, py1 + 3], radius=24, outline=(74, 222, 128, 220), width=3)
+                if pip_im is not None:
+                    rpip = pip_im.resize((pw, ph), Image.Resampling.LANCZOS)
+                    pmask = Image.new("L", (pw, ph), 0)
+                    pdraw = ImageDraw.Draw(pmask)
+                    pdraw.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=22, fill=255)
+                    frame.paste(rpip, (px0, py0), pmask)
+                    rpip.close()
+                    pmask.close()
+
+            elif layout_mode == 2:
+                # Top Motion Footage Banner + Wide Clean Card Below
+                bx0, by0, bx1, by1 = 120, 110 + y_off, VIDEO_WIDTH - 120, 350 + y_off
+                cx0, cy0, cx1, cy1 = 120, 375 + y_off, VIDEO_WIDTH - 120, VIDEO_HEIGHT - 120 + y_off
+                frame = _draw_soft_drop_shadow(frame, bx0, by0, bx1, by1, radius=24, offset_y=10, shadow_alpha=40)
+                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=28, offset_y=12, shadow_alpha=44)
                 draw = ImageDraw.Draw(frame)
-                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=34, fill=(255, 255, 255, 250), outline=(22, 163, 74, 180), width=2)
 
-                cur_y = cy0 + 50 + int((1.0 - e_head) * 14)
-                for hl in h_lines:
+                bw, bh = bx1 - bx0, by1 - by0
+                draw.rounded_rectangle([bx0, by0, bx1, by1], radius=24, fill=(15, 23, 42, 255))
+                if pip_im is not None:
+                    rpip = pip_im.resize((bw - 12, bh - 12), Image.Resampling.LANCZOS)
+                    pmask = Image.new("L", (bw - 12, bh - 12), 0)
+                    pdraw = ImageDraw.Draw(pmask)
+                    pdraw.rounded_rectangle([0, 0, bw - 13, bh - 13], radius=20, fill=255)
+                    frame.paste(rpip, (bx0 + 6, by0 + 6), pmask)
+                    rpip.close()
+                    pmask.close()
+                    draw = ImageDraw.Draw(frame)
+
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=28, fill=(255, 255, 255, 252), outline=(203, 213, 225, 255), width=2)
+                cur_y = cy0 + 36 + int((1.0 - e_head) * 10)
+                for hl in wrap_text_by_pixel(draw, clean_head, bn_h, en_h, (cx1 - cx0) - 120)[:1]:
                     hw = measure_mixed_text_width(draw, hl, bn_h, en_h)
                     render_two_tone_text_line(draw, (VIDEO_WIDTH - hw) // 2, cur_y, hl, bn_h, en_h, base_fill=(15, 23, 42, 255))
-                    cur_y += 62
+                    cur_y += 58
 
-                draw.line([(cx0 + 90, cur_y + 10), (cx1 - 90, cur_y + 10)], fill=(226, 232, 240, 255), width=2)
-                cur_y += 36
-
+                cur_y += 14
                 for idx_p, pt in enumerate(valid_pts):
                     ep = pt_eases[idx_p % len(pt_eases)]
-                    slide_x = int((1.0 - ep) * 28)
-                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 190)[:2]
-                    _draw_green_checkmark(draw, cx0 + 86 + slide_x, cur_y + 24, size=19)
+                    slide_x = int((1.0 - ep) * 24)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 180)[:2]
+                    _draw_green_checkmark(draw, cx0 + 76 + slide_x, cur_y + 22, size=18)
                     for pl in plines:
-                        render_two_tone_text_line(draw, cx0 + 122 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
-                        cur_y += 48
-                    cur_y += 18
+                        render_two_tone_text_line(draw, cx0 + 110 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
+                        cur_y += 46
+                    cur_y += 14
+
+            else:
+                # Layout 3: Wide Card with Left Points & Right Footage Card
+                cx0, cy0, cx1, cy1 = 105, 165 + y_off, VIDEO_WIDTH - 105, VIDEO_HEIGHT - 165 + y_off
+                frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=30, offset_y=12, shadow_alpha=46)
+                draw = ImageDraw.Draw(frame)
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=30, fill=(255, 255, 255, 250), outline=(22, 163, 74, 190), width=2)
+
+                left_w = (cx1 - cx0) - 590
+                cur_y = cy0 + 46 + int((1.0 - e_head) * 10)
+                for hl in wrap_text_by_pixel(draw, clean_head, bn_h, en_h, left_w)[:2]:
+                    render_two_tone_text_line(draw, cx0 + 48, cur_y, hl, bn_h, en_h, base_fill=(15, 23, 42, 255))
+                    cur_y += 56
+
+                cur_y += 18
+                for idx_p, pt in enumerate(valid_pts):
+                    ep = pt_eases[idx_p % len(pt_eases)]
+                    slide_x = int((1.0 - ep) * 24)
+                    plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, left_w - 50)[:2]
+                    _draw_green_checkmark(draw, cx0 + 62 + slide_x, cur_y + 22, size=18)
+                    for pl in plines:
+                        render_two_tone_text_line(draw, cx0 + 96 + slide_x, cur_y, pl, bn_pt, en_pt, base_fill=(30, 41, 59, 255))
+                        cur_y += 46
+                    cur_y += 16
+
+                px0, py0, px1, py1 = cx1 - 505, cy0 + 68, cx1 - 42, cy1 - 68
+                pw, ph = px1 - px0, py1 - py0
+                draw.rounded_rectangle([px0 - 3, py0 - 3, px1 + 3, py1 + 3], radius=24, outline=(22, 163, 74, 210), width=3)
+                if pip_im is not None:
+                    rpip = pip_im.resize((pw, ph), Image.Resampling.LANCZOS)
+                    pmask = Image.new("L", (pw, ph), 0)
+                    pdraw = ImageDraw.Draw(pmask)
+                    pdraw.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=22, fill=255)
+                    frame.paste(rpip, (px0, py0), pmask)
+                    rpip.close()
+                    pmask.close()
 
             fp = os.path.join(card_frames_dir, f"cframe_{f_i:04d}.png")
             frame.convert("RGB").save(fp, "PNG")
             del frame, draw
 
+        for pf in pip_frames:
+            pf.close()
         backdrop.close()
 
         subprocess.run(
@@ -2327,6 +2514,7 @@ def create_dynamic_topic_graphic_clip(
     except Exception as exc:
         print(f"Warning: dynamic topic graphic clip error: {exc}")
         return None
+
 
 def create_cinematic_scene_clip(
     title: str,
@@ -2598,25 +2786,48 @@ def _expand_diverse_stock_queries(keywords: str, title: str, script: str) -> Lis
     return base_list[:9]
 
 
+def _create_animated_motion_graphic_footage_fallback(
+    title: str,
+    script: str,
+    work_dir: str,
+    count: int = 4,
+) -> List[str]:
+    """Generates smooth full-screen motion-graphics visual clips when external stock API keys are absent or rate-limited."""
+    out_clips: List[str] = []
+    pts = _extract_substantive_points(script, max_points=max(4, count * 2))
+    if not pts:
+        pts = [f"{title} — সঠিক নিয়ম ও বাস্তব নির্দেশনা"]
+
+    for idx in range(count):
+        focus = pts[idx % len(pts)]
+        c_clip = create_cinematic_scene_clip(
+            title=title,
+            focus_text=focus,
+            work_dir=work_dir,
+            scene_idx=20 + idx,
+            duration=6,
+            bg_footage_clip=None,
+        )
+        if c_clip and os.path.exists(c_clip):
+            out_clips.append(c_clip)
+    return out_clips
+
+
 def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int = 6, title: str = "", script: str = "") -> List[str]:
     if max_clips <= 0:
         return []
 
     prioritized_clips: List[str] = []
     live_shot_clip = capture_homebdinfo_adfree_screenshot_clip(
-        title=title, keywords=keywords, script=script, work_dir=work_dir, duration=10
+        title=title, keywords=keywords, script=script, work_dir=work_dir, duration=9
     )
     if live_shot_clip:
-        prioritized_clips.append(live_shot_clip)
+        anim_live = create_motion_footage_clip(live_shot_clip, work_dir, clip_idx=90, duration=8)
+        prioritized_clips.append(anim_live or live_shot_clip)
 
     remaining_slots = max(0, max_clips - len(prioritized_clips))
-    if remaining_slots <= 0:
-        return prioritized_clips
-
-    api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
-    if not api_key:
-        print("ℹ️ PIXABAY_API_KEY set নেই; প্যাস্টেল ব্যাকগ্রাউন্ড, ব্রাউজার স্ক্রিনশট ও ইনফোগ্রাফিক কার্ড লুপ হবে।")
-        return prioritized_clips
+    pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
+    pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
 
     kw_list = _expand_diverse_stock_queries(keywords, title, script)
     banned_tags = {
@@ -2629,85 +2840,136 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         "bitcoin", "crypto", "cryptocurrency", "blockchain", "hacker", "cyber", "matrix", "chess", "checkmate",
         "casino", "poker", "lottery", "neon", "abstract", "3d render", "futuristic", "sci-fi", "space", "galaxy", "drone", "concert", "party"
     }
-    domain_allowed_hints = {
-        "land_law": ["document", "paper", "book", "law", "court", "office", "desk", "write", "writing", "pen", "sign", "contract", "land", "house", "building", "meeting", "talk", "discussion", "read", "reading", "table", "suit", "lawyer", "judge"],
-        "health_family": ["family", "child", "baby", "mother", "parent", "home", "care", "health", "winter", "warm", "cloth", "food", "eat", "sleep", "doctor", "smile", "indoor"],
-        "travel_passport": ["airport", "passport", "plane", "flight", "travel", "bag", "luggage", "ticket", "terminal", "journey", "street", "city"],
-        "finance_govt": ["money", "bank", "office", "calculator", "paper", "document", "chart", "business", "computer", "laptop", "desk", "meeting"],
-        "education_career": ["book", "study", "student", "school", "university", "write", "writing", "notebook", "desk", "read", "reading", "class", "pen"],
-        "general_info": ["office", "desk", "paper", "book", "write", "home", "family", "city", "street", "meeting", "work", "talk"],
-    }
-    cur_domain = _detect_topic_domain(title, script, keywords)
-    allowed_hints = domain_allowed_hints.get(cur_domain, domain_allowed_hints["general_info"])
-    downloaded = []
+
+    downloaded: List[str] = []
     seen_ids = set()
 
-    for kw in kw_list:
-        if len(downloaded) >= remaining_slots:
-            break
-        try:
-            url = (
-                f"https://pixabay.com/api/videos/?key={api_key}"
-                f"&q={requests.utils.quote(kw)}&order=relevant&per_page=6&safesearch=true"
-            )
-            resp = requests.get(url, timeout=20).json()
-            hits = resp.get("hits", [])
-            for hit in hits:
-                if len(downloaded) >= remaining_slots:
-                    break
-                vid_id = hit.get("id")
-                if vid_id in seen_ids:
-                    continue
-                tags_str = str(hit.get("tags", "")).lower()
-                if any(b in tags_str for b in banned_tags):
-                    continue
-                # Relaxed hint filter to ensure relevant video footage is always included
-                # if tags_str and not any(ah in tags_str for ah in allowed_hints):
-                    continue
-                videos = hit.get("videos", {})
-                vid_info = videos.get("large") or videos.get("medium") or videos.get("small")
-                if vid_info and vid_info.get("url"):
-                    raw_p = os.path.join(work_dir, f"raw_stock_16x9_{len(downloaded)}.mp4")
-                    norm_p = os.path.join(work_dir, f"norm_stock_16x9_{len(downloaded)}.mp4")
-                    v_data = requests.get(vid_info["url"], timeout=45).content
-                    with open(raw_p, "wb") as f:
-                        f.write(v_data)
-                    del v_data
+    if pixabay_key and remaining_slots > 0:
+        for kw in kw_list:
+            if len(downloaded) >= remaining_slots:
+                break
+            try:
+                url = (
+                    f"https://pixabay.com/api/videos/?key={pixabay_key}"
+                    f"&q={requests.utils.quote(kw)}&order=relevant&per_page=6&safesearch=true"
+                )
+                resp = requests.get(url, timeout=20).json()
+                hits = resp.get("hits", [])
+                for hit in hits:
+                    if len(downloaded) >= remaining_slots:
+                        break
+                    vid_id = f"pb_{hit.get('id')}"
+                    if vid_id in seen_ids:
+                        continue
+                    tags_str = str(hit.get("tags", "")).lower()
+                    if any(b in tags_str for b in banned_tags):
+                        continue
+                    videos = hit.get("videos", {})
+                    vid_info = videos.get("large") or videos.get("medium") or videos.get("small")
+                    if vid_info and vid_info.get("url"):
+                        raw_p = os.path.join(work_dir, f"raw_stock_16x9_{len(downloaded)}.mp4")
+                        norm_p = os.path.join(work_dir, f"norm_stock_16x9_{len(downloaded)}.mp4")
+                        v_data = requests.get(vid_info["url"], timeout=45).content
+                        with open(raw_p, "wb") as f:
+                            f.write(v_data)
+                        del v_data
 
-                    subprocess.run(
-                        [
-                            "ffmpeg", "-y", "-threads", "2", "-i", raw_p,
-                            "-vf", (
-                                f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-                                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},"
-                                f"eq=brightness=0.02:contrast=1.06:saturation=1.05,format=yuv420p"
-                            ),
-                            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS),
-                            "-t", "6", norm_p,
-                        ],
-                        check=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    if os.path.exists(raw_p):
-                        os.remove(raw_p)
-                    if os.path.exists(norm_p) and os.path.getsize(norm_p) > 1024:
-                        if _is_greenscreen_or_irrelevant_clip(norm_p, work_dir):
-                            print(f"Skipping green-screen/chroma stock clip for '{kw}'")
-                            try:
-                                os.remove(norm_p)
-                            except Exception:
-                                pass
-                        else:
-                            downloaded.append(norm_p)
+                        subprocess.run(
+                            [
+                                "ffmpeg", "-y", "-threads", "2", "-i", raw_p,
+                                "-vf", (
+                                    f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},"
+                                    f"eq=brightness=0.02:contrast=1.06:saturation=1.05,format=yuv420p"
+                                ),
+                                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS),
+                                "-t", "6", norm_p,
+                            ],
+                            check=True,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        if os.path.exists(raw_p):
+                            os.remove(raw_p)
+                        if os.path.exists(norm_p) and os.path.getsize(norm_p) > 1024:
+                            if _is_greenscreen_or_irrelevant_clip(norm_p, work_dir):
+                                try:
+                                    os.remove(norm_p)
+                                except Exception:
+                                    pass
+                            else:
+                                motion_norm = create_motion_footage_clip(norm_p, work_dir, clip_idx=len(downloaded), duration=6)
+                                downloaded.append(motion_norm or norm_p)
+                                seen_ids.add(vid_id)
+                        gc.collect()
+            except Exception as exc:
+                print(f"Warning: Pixabay fetch for '{kw}' skipped: {exc}")
+                continue
+
+    if pexels_key and len(downloaded) < remaining_slots:
+        for kw in kw_list:
+            if len(downloaded) >= remaining_slots:
+                break
+            try:
+                url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(kw)}&per_page=5&orientation=landscape"
+                resp = requests.get(url, headers={"Authorization": pexels_key}, timeout=20).json()
+                for vitem in resp.get("videos", []) or []:
+                    if len(downloaded) >= remaining_slots:
+                        break
+                    vid_id = f"px_{vitem.get('id')}"
+                    if vid_id in seen_ids:
+                        continue
+                    vfiles = vitem.get("video_files", []) or []
+                    chosen_file = None
+                    for vf in vfiles:
+                        if (vf.get("width") or 0) >= 1280 and vf.get("link"):
+                            chosen_file = vf
+                            break
+                    if not chosen_file and vfiles:
+                        chosen_file = vfiles[0]
+                    if chosen_file and chosen_file.get("link"):
+                        raw_p = os.path.join(work_dir, f"raw_px_16x9_{len(downloaded)}.mp4")
+                        norm_p = os.path.join(work_dir, f"norm_stock_16x9_{len(downloaded)}.mp4")
+                        v_data = requests.get(chosen_file["link"], timeout=45).content
+                        with open(raw_p, "wb") as f:
+                            f.write(v_data)
+                        del v_data
+                        subprocess.run(
+                            [
+                                "ffmpeg", "-y", "-threads", "2", "-i", raw_p,
+                                "-vf", (
+                                    f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},"
+                                    f"eq=brightness=0.02:contrast=1.06:saturation=1.05,format=yuv420p"
+                                ),
+                                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS),
+                                "-t", "6", norm_p,
+                            ],
+                            check=True,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        if os.path.exists(raw_p):
+                            os.remove(raw_p)
+                        if os.path.exists(norm_p) and os.path.getsize(norm_p) > 1024:
+                            motion_norm = create_motion_footage_clip(norm_p, work_dir, clip_idx=20 + len(downloaded), duration=6)
+                            downloaded.append(motion_norm or norm_p)
                             seen_ids.add(vid_id)
-                    gc.collect()
-        except Exception as exc:
-            print(f"Warning: stock fetch for '{kw}' skipped: {exc}")
-            continue
+                        gc.collect()
+            except Exception as exc:
+                print(f"Warning: Pexels fetch for '{kw}' skipped: {exc}")
+                continue
+
+    if not downloaded:
+        if not pixabay_key and not pexels_key:
+            print("ℹ️ PIXABAY_API_KEY / PEXELS_API_KEY সেট নেই; মোশন গ্রাফিক্স ফুটেজ ও লাইভ স্ক্রিনশট ব্যবহার করা হচ্ছে।")
+        extra_motion = _create_animated_motion_graphic_footage_fallback(
+            title=title, script=script, work_dir=work_dir, count=max(3, min(5, remaining_slots or 4))
+        )
+        downloaded.extend(extra_motion)
 
     final_clips = prioritized_clips + downloaded
-    print(f"🎞️ Loaded {len(final_clips)} visual clips (including HomeBDinfo live ad-free screenshot).")
+    print(f"🎞️ Loaded {len(final_clips)} visual & motion-footage clips.")
     return final_clips
 
 
@@ -3370,32 +3632,21 @@ def main():
                 if m_clip:
                     card_clips.append(m_clip)
 
-            # Interleave stock footage clips cleanly between cards/scenes for balanced visual pacing
+            # Alternate full-screen footage clips with inside-footage motion cards for rich YouTube pacing
             combined_clips = []
-            card_and_scene_pool = []
-            max_cs = max(len(cinematic_clips), len(card_clips))
-            for k in range(max_cs):
-                if k < len(cinematic_clips):
-                    card_and_scene_pool.append(cinematic_clips[k])
+            max_len = max(len(stock_clips), len(card_clips), len(cinematic_clips))
+            for k in range(max_len):
+                if k < len(stock_clips):
+                    combined_clips.append(stock_clips[k])
                 if k < len(card_clips):
-                    card_and_scene_pool.append(card_clips[k])
+                    combined_clips.append(card_clips[k])
+                elif k < len(cinematic_clips):
+                    combined_clips.append(cinematic_clips[k])
 
-            if stock_clips and card_and_scene_pool:
-                s_idx = 0
-                for cs_idx, cs_clip in enumerate(card_and_scene_pool):
-                    combined_clips.append(cs_clip)
-                    # Insert stock footage after every card/scene so footage alternates smoothly
-                    if s_idx < len(stock_clips):
-                        combined_clips.append(stock_clips[s_idx])
-                        s_idx += 1
-                    else:
-                        # Recycle stock footage periodically so footage keeps appearing across longer videos
-                        if cs_idx % 2 == 1:
-                            combined_clips.append(stock_clips[cs_idx % len(stock_clips)])
-            elif stock_clips:
-                combined_clips.extend(stock_clips)
-            else:
-                combined_clips.extend(card_and_scene_pool)
+            if not combined_clips:
+                combined_clips = _create_animated_motion_graphic_footage_fallback(
+                    title=clean_title_for_vo, script=cleaned_vo_script, work_dir=work_dir, count=4
+                )
 
             print("3. Generating 16:9 thumbnail...")
             create_thumbnail_jpg(title, combined_clips, thumb_jpg, work_dir)
