@@ -1256,11 +1256,21 @@ def create_hook_banner_clip(
     bg.close()
     scrim.close()
 
-    clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
+    clean_title = re.sub(
+        r"^(?:বিশেষ\s*প্রতিবেদন|মূল\s*পয়েন্ট|পয়েন্ট|হুক|ইন্ট্রো)\s*[:\-–—•|]*\s*",
+        "",
+        re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip(),
+        flags=re.IGNORECASE,
+    ).strip()
     bn_t = find_font(BENGALI_FONT_PATHS, 56)
     en_t = find_font(LATIN_FONT_PATHS, 52)
 
-    clean_hook = re.sub(r"[•✔*#]+|https?://\S+", "", strip_visual_stage_directions(hook_line)).strip()
+    clean_hook = re.sub(
+        r"^(?:বিশেষ\s*প্রতিবেদন|মূল\s*পয়েন্ট|পয়েন্ট|হুক|ইন্ট্রো)\s*[:\-–—•|]*\s*",
+        "",
+        re.sub(r"[•✔*#]+|https?://\S+", "", strip_visual_stage_directions(hook_line)).strip(),
+        flags=re.IGNORECASE,
+    ).strip()
     bn_h = find_font(BENGALI_FONT_PATHS, 38)
     en_h = find_font(LATIN_FONT_PATHS, 36)
 
@@ -1305,16 +1315,7 @@ def create_hook_banner_clip(
             fill=(220, 38, 38, 255),
         )
 
-        # TV Broadcast Live Hook Badge
-        badge_txt = f"● বিশেষ প্রতিবেদন • {BRAND_NAME}"
-        bw_txt = measure_mixed_text_width(draw, badge_txt, bn_badge, en_badge)
-        b_w = max(290, bw_txt + 48)
-        b_x0 = card_x0 + 54
-        b_y0 = card_y0 + y_shift + 22
-        draw.rounded_rectangle([b_x0, b_y0, b_x0 + b_w, b_y0 + 40], radius=20, fill=(220, 38, 38, 255))
-        render_mixed_text_line(draw, b_x0 + (b_w - bw_txt) // 2, b_y0 + 7, badge_txt, bn_badge, en_badge, fill=(255, 255, 255, 255))
-
-        cur_y = card_y0 + y_shift + 78 + int((1.0 - e_title) * 16)
+        cur_y = card_y0 + y_shift + 42 + int((1.0 - e_title) * 16)
         for ln in t_lines:
             lw = measure_mixed_text_width(draw, ln, bn_t, en_t)
             render_two_tone_text_line(draw, (VIDEO_WIDTH - lw) // 2, cur_y, ln, bn_t, en_t, base_fill=(15, 23, 42, 255))
@@ -2092,10 +2093,20 @@ def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int
         "জমি সুরক্ষায় বাস্তব পরামর্শ",
         "ভুল এড়িয়ে চলার নির্দেশনা",
     ]
+    chosen = None
     for keys, sub_h in topic_rules:
         if any(k in joined for k in keys):
-            return sub_h
-    return fallback_titles[clip_idx % len(fallback_titles)]
+            chosen = sub_h
+            break
+    if not chosen:
+        chosen = fallback_titles[clip_idx % len(fallback_titles)]
+    chosen = re.sub(
+        r"^(?:বিশেষ\s*প্রতিবেদন|মূল\s*পয়েন্ট|পয়েন্ট\s*#?\d*|হুক|ইন্ট্রো)\s*[:\-–—•|]*\s*",
+        "",
+        chosen,
+        flags=re.IGNORECASE,
+    ).strip()
+    return chosen or "বাস্তব নির্দেশনা ও করণীয়"
 
 
 def _shorten_card_point(point_text: str, max_words: int = 12) -> str:
@@ -2190,13 +2201,8 @@ def create_dynamic_topic_graphic_clip(
                 draw.rounded_rectangle([lx0, ly0, lx1, ly1], radius=28, fill=(15, 23, 42, 248), outline=(34, 197, 94, 220), width=2)
                 draw.rounded_rectangle([rx0, ry0, rx1, ry1], radius=28, fill=(255, 255, 255, 250), outline=(203, 213, 225, 255), width=2)
 
-                pill_txt = f"পয়েন্ট #{clip_idx + 1}"
-                pw = measure_mixed_text_width(draw, pill_txt, bn_tag, en_tag)
-                draw.rounded_rectangle([lx0 + 32, ly0 + 36, lx0 + 32 + pw + 36, ly0 + 74], radius=18, fill=(22, 163, 74, 255))
-                render_mixed_text_line(draw, lx0 + 50, ly0 + 42, pill_txt, bn_tag, en_tag, fill=(255, 255, 255, 255))
-
                 left_head_lines = wrap_text_by_pixel(draw, clean_head, bn_h, en_h, (lx1 - lx0) - 64)[:3]
-                l_y = ly0 + 102 + int((1.0 - e_head) * 12)
+                l_y = ly0 + 54 + int((1.0 - e_head) * 12)
                 for lhl in left_head_lines:
                     render_two_tone_text_line(draw, lx0 + 32, l_y, lhl, bn_h, en_h, base_fill=(255, 255, 255, 255))
                     l_y += 62
@@ -2863,10 +2869,23 @@ def _build_base_visual_layer(
         timeline_clips.append(hook_mp4)
         elapsed += min(HOOK_DURATION, safe_dur)
 
+    stock_only = [c for c in valid_clips if "norm_stock_16x9_" in os.path.basename(c) or "homebdinfo_live_clip_" in os.path.basename(c)]
     idx = 0
     while elapsed < safe_dur + 2.0:
         clip = valid_clips[idx % len(valid_clips)]
         timeline_clips.append(clip)
+        if stock_only and (idx % 2 == 1):
+            extra_stock = stock_only[(idx // 2) % len(stock_only)]
+            if extra_stock != clip:
+                timeline_clips.append(extra_stock)
+                p_st = subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", extra_stock],
+                    capture_output=True, text=True
+                )
+                try:
+                    elapsed += max(2.0, float(p_st.stdout.strip()))
+                except Exception:
+                    elapsed += 6.0
         probe = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip],
             capture_output=True, text=True
@@ -3351,18 +3370,32 @@ def main():
                 if m_clip:
                     card_clips.append(m_clip)
 
+            # Interleave stock footage clips cleanly between cards/scenes for balanced visual pacing
             combined_clips = []
-            s_i, cine_i, c_i = 0, 0, 0
-            while s_i < len(stock_clips) or cine_i < len(cinematic_clips) or c_i < len(card_clips):
-                if cine_i < len(cinematic_clips):
-                    combined_clips.append(cinematic_clips[cine_i])
-                    cine_i += 1
-                if s_i < len(stock_clips):
-                    combined_clips.append(stock_clips[s_i])
-                    s_i += 1
-                if c_i < len(card_clips):
-                    combined_clips.append(card_clips[c_i])
-                    c_i += 1
+            card_and_scene_pool = []
+            max_cs = max(len(cinematic_clips), len(card_clips))
+            for k in range(max_cs):
+                if k < len(cinematic_clips):
+                    card_and_scene_pool.append(cinematic_clips[k])
+                if k < len(card_clips):
+                    card_and_scene_pool.append(card_clips[k])
+
+            if stock_clips and card_and_scene_pool:
+                s_idx = 0
+                for cs_idx, cs_clip in enumerate(card_and_scene_pool):
+                    combined_clips.append(cs_clip)
+                    # Insert stock footage after every card/scene so footage alternates smoothly
+                    if s_idx < len(stock_clips):
+                        combined_clips.append(stock_clips[s_idx])
+                        s_idx += 1
+                    else:
+                        # Recycle stock footage periodically so footage keeps appearing across longer videos
+                        if cs_idx % 2 == 1:
+                            combined_clips.append(stock_clips[cs_idx % len(stock_clips)])
+            elif stock_clips:
+                combined_clips.extend(stock_clips)
+            else:
+                combined_clips.extend(card_and_scene_pool)
 
             print("3. Generating 16:9 thumbnail...")
             create_thumbnail_jpg(title, combined_clips, thumb_jpg, work_dir)
