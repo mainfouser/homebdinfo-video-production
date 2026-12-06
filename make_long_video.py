@@ -1525,59 +1525,81 @@ def create_brand_watermark_16_9(out_png: str) -> str:
 # ---------------------------------------------------------
 # 8. 16:9 VIDEO RENDERER & AUDIO MIXER
 # ---------------------------------------------------------
+def _ensure_rgb_jpeg_ready(src_img: str, dst_jpg: str) -> str:
+    try:
+        with Image.open(src_img) as im:
+            rgb = im.convert("RGB")
+            fitted = _fit_cover_16_9(rgb)
+            fitted.save(dst_jpg, "JPEG", quality=92)
+        if os.path.exists(dst_jpg) and os.path.getsize(dst_jpg) > 500:
+            return dst_jpg
+    except Exception as exc:
+        print(f"Image normalize warning ({src_img}): {exc}")
+    fallback = _create_themed_16_9_canvas(BRAND_NAME, seed_offset=7)
+    fallback.save(dst_jpg, "JPEG", quality=92)
+    return dst_jpg
+
+
 def render_motion_clip_16_9(clip_entry: Dict, out_mp4: str):
-    img_path = clip_entry["image"]
+    raw_img = clip_entry["image"]
+    safe_dir = os.path.dirname(out_mp4) or "."
+    img_path = _ensure_rgb_jpeg_ready(raw_img, os.path.join(safe_dir, f"safe_{os.path.basename(raw_img)}"))
     dur = max(2.0, float(clip_entry["duration"]))
     motion = clip_entry.get("motion", "zoom_in_center")
-    total_frames = max(30, int(round(dur * FPS)))
+    p = f"min(1\,t/{dur:.3f})"
 
-    w_scale = int(VIDEO_WIDTH * 1.22)
-    h_scale = int(VIDEO_HEIGHT * 1.22)
-    dx_max = max(1, w_scale - VIDEO_WIDTH)
-    dy_max = max(1, h_scale - VIDEO_HEIGHT)
+    w_scale = int(VIDEO_WIDTH * 1.18)
+    h_scale = int(VIDEO_HEIGHT * 1.18)
+    if w_scale % 2 != 0:
+        w_scale += 1
+    if h_scale % 2 != 0:
+        h_scale += 1
+
+    dx_max = max(2, w_scale - VIDEO_WIDTH)
+    dy_max = max(2, h_scale - VIDEO_HEIGHT)
 
     if motion == "zoom_in_center":
         crop_expr = (
-            f"w='{VIDEO_WIDTH}+({w_scale}-{VIDEO_WIDTH})*(1-on/{total_frames})':"
-            f"h='{VIDEO_HEIGHT}+({h_scale}-{VIDEO_HEIGHT})*(1-on/{total_frames})':"
+            f"w='{VIDEO_WIDTH}+({w_scale}-{VIDEO_WIDTH})*(1-{p})':"
+            f"h='{VIDEO_HEIGHT}+({h_scale}-{VIDEO_HEIGHT})*(1-{p})':"
             f"x='(iw-w)/2':y='(ih-h)/2'"
         )
     elif motion == "zoom_out_center":
         crop_expr = (
-            f"w='{VIDEO_WIDTH}+({w_scale}-{VIDEO_WIDTH})*(on/{total_frames})':"
-            f"h='{VIDEO_HEIGHT}+({h_scale}-{VIDEO_HEIGHT})*(on/{total_frames})':"
+            f"w='{VIDEO_WIDTH}+({w_scale}-{VIDEO_WIDTH})*{p}':"
+            f"h='{VIDEO_HEIGHT}+({h_scale}-{VIDEO_HEIGHT})*{p}':"
             f"x='(iw-w)/2':y='(ih-h)/2'"
         )
     elif motion == "pan_left_to_right":
         crop_expr = (
             f"w='{VIDEO_WIDTH}':h='{VIDEO_HEIGHT}':"
-            f"x='{dx_max}*(on/{total_frames})':y='({h_scale}-{VIDEO_HEIGHT})/2'"
+            f"x='{dx_max}*{p}':y='({h_scale}-{VIDEO_HEIGHT})/2'"
         )
     elif motion == "pan_right_to_left":
         crop_expr = (
             f"w='{VIDEO_WIDTH}':h='{VIDEO_HEIGHT}':"
-            f"x='{dx_max}*(1-on/{total_frames})':y='({h_scale}-{VIDEO_HEIGHT})/2'"
+            f"x='{dx_max}*(1-{p})':y='({h_scale}-{VIDEO_HEIGHT})/2'"
         )
     elif motion == "drift_top_left":
         crop_expr = (
             f"w='{VIDEO_WIDTH}':h='{VIDEO_HEIGHT}':"
-            f"x='{int(dx_max*0.65)}*(1-on/{total_frames})':y='{int(dy_max*0.65)}*(1-on/{total_frames})'"
+            f"x='{int(dx_max*0.65)}*(1-{p})':y='{int(dy_max*0.65)}*(1-{p})'"
         )
     else:
         crop_expr = (
             f"w='{VIDEO_WIDTH}':h='{VIDEO_HEIGHT}':"
-            f"x='{int(dx_max*0.65)}*(on/{total_frames})':y='{int(dy_max*0.65)}*(on/{total_frames})'"
+            f"x='{int(dx_max*0.65)}*{p}':y='{int(dy_max*0.65)}*{p}'"
         )
 
     vf = (
-        f"scale={w_scale}:{h_scale},"
-        f"zoompan=z='1':{crop_expr}:d=1:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={FPS},"
-        f"setsar=1"
+        f"scale={w_scale}:{h_scale}:flags=lanczos,"
+        f"crop={crop_expr},"
+        f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:flags=lanczos,fps={FPS},setsar=1"
     )
     subprocess.run(
         [
             "ffmpeg", "-y", "-threads", "2",
-            "-loop", "1", "-i", img_path,
+            "-loop", "1", "-framerate", str(FPS), "-i", img_path,
             "-t", f"{dur:.3f}",
             "-vf", vf,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
