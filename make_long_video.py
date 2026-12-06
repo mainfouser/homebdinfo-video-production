@@ -1176,34 +1176,6 @@ def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
     img.save(out_path, "PNG")
 
 
-def _smooth_ease_out(x: float) -> float:
-    x = max(0.0, min(1.0, x))
-    return 1.0 - ((1.0 - x) ** 3)
-
-
-def _build_compelling_hook_line(title: str, explicit_hook: str, script_text: str) -> str:
-    clean_exp = re.sub(r"[•✔*#]+|https?://\S+", "", strip_visual_stage_directions(explicit_hook)).strip()
-    if clean_exp and len(clean_exp.split()) >= 4:
-        words = clean_exp.split()
-        if len(words) > 16:
-            return " ".join(words[:15]).rstrip("،,;:—–-") + "!"
-        return clean_exp
-
-    pts = _extract_substantive_points(script_text, max_points=10)
-    high_impact = [
-        p for p in pts
-        if any(k in p for k in ["ঝুঁকি", "ভুল", "জরিমানা", "বাতিল", "নিষিদ্ধ", "জরুরি", "সতর্ক", "সমাধান", "নিয়ম", "ধাপ", "প্রমাণ", "সময়"])
-        and len(p.split()) <= 16
-    ]
-    if high_impact:
-        return high_impact[0]
-    if pts:
-        wds = pts[0].split()
-        return " ".join(wds[:14]).rstrip("،,;:—–-") + ("।" if len(wds) <= 14 else "!")
-    clean_t = strip_visual_stage_directions(title) or BRAND_NAME
-    return f"{clean_t} বিষয়ে যে ভুলগুলো করলে বড় বিপদ বা ক্ষতির মুখে পড়তে পারেন—জেনে নিন এখনই!"
-
-
 def create_hook_banner_clip(
     title: str,
     hook_line: str,
@@ -1258,6 +1230,7 @@ def create_hook_banner_clip(
         frame = _draw_soft_drop_shadow(frame, card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift, radius=34, offset_y=14, shadow_alpha=46)
         draw = ImageDraw.Draw(frame)
 
+        # Left accent stripe + clean elevated card for clear visual distinction from content cards
         draw.rounded_rectangle(
             [card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift],
             radius=34,
@@ -1286,6 +1259,7 @@ def create_hook_banner_clip(
             render_two_tone_text_line(draw, (VIDEO_WIDTH - lw) // 2, cur_y, ln, bn_t, en_t, base_fill=(15, 23, 42, 255))
             cur_y += 76
 
+        # Animated progress/accent bar under title
         bar_full_w = card_x1 - card_x0 - 220
         bar_active_w = max(40, int(bar_full_w * min(1.0, (t_sec / max(0.5, safe_dur)) * 1.35)))
         bar_x0 = (VIDEO_WIDTH - bar_full_w) // 2
@@ -1395,6 +1369,7 @@ def create_thumbnail_motion_clip(
         frame = backdrop.copy()
         draw = ImageDraw.Draw(frame)
 
+        # Cinematic subtle light beam sweep
         beam_x = int(-320 + ((VIDEO_WIDTH + 640) * (t_sec / safe_dur)))
         beam = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
         bdraw = ImageDraw.Draw(beam)
@@ -1406,6 +1381,7 @@ def create_thumbnail_motion_clip(
         frame = Image.alpha_composite(frame, beam)
         beam.close()
 
+        # Brand logo & top pill
         if logo_img is not None:
             lw, lh = logo_img.size
             frame = _draw_soft_drop_shadow(frame, 76, 54, 76 + lw + 22, 54 + lh + 22, radius=70, offset_y=8, shadow_alpha=35)
@@ -1420,6 +1396,7 @@ def create_thumbnail_motion_clip(
         draw.rounded_rectangle([px0, py0, px0 + pill_w, py0 + pill_h], radius=25, fill=(15, 23, 42, 255))
         render_mixed_text_line(draw, px0 + (pill_w - pw_txt) // 2, py0 + 10, BRAND_NAME_EN, bn_p, en_p, fill=(255, 255, 255, 255))
 
+        # Main motion graphic card
         frame = _draw_soft_drop_shadow(frame, 76, box_y0 + y_off, VIDEO_WIDTH - 76, box_y1 + y_off, radius=34, offset_y=14, shadow_alpha=44)
         draw = ImageDraw.Draw(frame)
         draw.rounded_rectangle(
@@ -1430,6 +1407,7 @@ def create_thumbnail_motion_clip(
             width=2,
         )
 
+        # Animated top accent line inside thumbnail card
         acc_full_w = VIDEO_WIDTH - 360
         acc_active_w = int(acc_full_w * min(1.0, 0.25 + 0.75 * e_txt))
         acc_x0 = (VIDEO_WIDTH - acc_full_w) // 2
@@ -1545,6 +1523,11 @@ def create_thumbnail_jpg(
     gc.collect()
 
 
+def _smooth_ease_out(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return 1.0 - ((1.0 - x) ** 3)
+
+
 def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUTRO_DURATION):
     frames_dir = os.path.join(work_dir, "outro_frames")
     os.makedirs(frames_dir, exist_ok=True)
@@ -1657,34 +1640,14 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
 
 
 # ---------------------------------------------------------
-# 6. TOPIC-ADAPTIVE SCREENSHOT, STOCK & KEY-POINT MOTION CARDS
+# 6. HOMEBDINFO LIVE AD-FREE SCREENSHOT, STOCK & KEY-POINT CARDS
 # ---------------------------------------------------------
-def _encode_lightweight_motion_clip_16x9(
-    image_path: str,
-    out_mp4: str,
-    duration: int = 8,
-    motion_mode: str = "zoom_in",
-):
+def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: int = 9):
     safe_dur = max(1, int(duration))
     total_frames = max(1, safe_dur * FPS)
-    denom = float(max(1, total_frames - 1))
-
-    if motion_mode == "pan_right":
-        zoom_expr = "1.08"
-        x_expr = f"(iw-(iw/zoom))*({max(0, total_frames - 1)}-on)/{denom}"
-        y_expr = "ih/2-(ih/zoom)/2"
-    elif motion_mode == "pan_left":
-        zoom_expr = "1.08"
-        x_expr = f"(iw-(iw/zoom))*(on/{denom})"
-        y_expr = "ih/2-(ih/zoom)/2"
-    elif motion_mode == "zoom_out":
-        zoom_expr = f"max(1.0\\,1.10-0.10*(on/{denom}))"
-        x_expr = "iw/2-(iw/zoom)/2"
-        y_expr = "ih/2-(ih/zoom)/2"
-    else:
-        zoom_expr = f"min(1.09\\,1.0+0.09*(on/{denom}))"
-        x_expr = "iw/2-(iw/zoom)/2"
-        y_expr = "ih/2-(ih/zoom)/2"
+    zoom_expr = f"min(1.09\\,1.0+0.09*(on/{max(1, total_frames - 1)}))"
+    x_expr = "iw/2-(iw/zoom/2)"
+    y_expr = "ih/2-(ih/zoom/2)"
 
     try:
         subprocess.run(
@@ -1731,7 +1694,7 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
         with Image.open(tall_framed_png) as im:
             iw, ih = im.size
         if ih <= VIDEO_HEIGHT + 20:
-            _encode_lightweight_motion_clip_16x9(tall_framed_png, out_mp4, duration=safe_dur, motion_mode="zoom_in")
+            _encode_lightweight_motion_clip_16x9(tall_framed_png, out_mp4, duration=safe_dur)
             return
 
         max_scroll_y = max(0, ih - VIDEO_HEIGHT)
@@ -1754,7 +1717,7 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
             return
     except Exception as exc:
         print(f"Warning: browser smooth scroll fallback: {exc}")
-    _encode_lightweight_motion_clip_16x9(tall_framed_png, out_mp4, duration=safe_dur, motion_mode="zoom_in")
+    _encode_lightweight_motion_clip_16x9(tall_framed_png, out_mp4, duration=safe_dur)
 
 
 def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: str = "") -> Optional[Dict]:
@@ -1774,7 +1737,7 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
                     query_terms.add(tok)
 
         best_entry = None
-        best_score = 0
+        best_score = -1
 
         for entry in entries:
             e_title = str(entry.get("title", {}).get("$t", "") or "").strip()
@@ -1802,7 +1765,7 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
                 best_score = score
                 best_entry = {"title": e_title, "url": e_url, "score": score}
 
-        if best_entry and best_score >= 4:
+        if best_entry:
             return best_entry
     except Exception as exc:
         print(f"Warning: HomeBDinfo feed lookup error: {exc}")
@@ -1898,10 +1861,12 @@ def capture_homebdinfo_adfree_screenshot_clip(
     duration: int = 10,
 ) -> Optional[str]:
     if not PLAYWRIGHT_AVAILABLE:
+        print("ℹ️ Playwright not installed; skipping live HomeBDinfo screenshot.")
         return None
 
     article = _find_matching_homebdinfo_article(title=title, keywords=keywords, script=script)
     if not article or not article.get("url"):
+        print("ℹ️ No matching HomeBDinfo article found in feed.")
         return None
 
     target_url = article["url"]
@@ -2048,18 +2013,26 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
 def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int) -> str:
     joined = " ".join(points)
     topic_rules = [
-        (["৬ মাস", "ছয় মাস", "৯ ধারা", "সময়সীমা", "সময়", "দিন", "তারিখ"], "সময়সীমা, ধারা ও করণীয় নিয়ম"),
-        (["১৪৪", "১৪৫", "ফৌজদারি", "পুলিশ", "শান্তি", "শৃঙ্খলা"], "আইনশৃঙ্খলা, নোটিশ ও প্রশাসনিক ধাপ"),
-        (["জাল", "দলিল", "রেজিস্ট্রি", "বাতিল", "এজাহার", "থানা"], "যাচাই, প্রমাণ ও আইনি সতর্কতা"),
-        (["খতিয়ান", "পর্চা", "নামজারি", "মিউটেশন", "কাগজ", "নথি", "প্রমাণ"], "প্রয়োজনীয় কাগজপত্র ও নথি যাচাই"),
-        (["সার্ভে", "মাপ", "সাক্ষ্য", "প্রতিবেশী", "নোটিশ", "আইনজীবী"], "যাচাই-বাছাই ও বিশেষজ্ঞ পরামর্শ"),
-        (["ই-নামজারি", "অনলাইন", "ডিজিটাল", "সীমানা", "সাইনবোর্ড", "চাষাবাদ"], "ডিজিটাল পদ্ধতি ও সুরক্ষা কৌশল"),
-        (["আপস", "লেনদেন", "দেওয়ানি", "আদালত", "মালিকানা", "দখল"], "মূল সমাধান ও সঠিক পদক্ষেপ"),
+        (["৬ মাস", "ছয় মাস", "৯ ধারা", "সময়সীমা", "সময়", "দিন", "তারিখ"], "দখল পুনরুদ্ধারের সময়সীমা ও ধারা"),
+        (["১৪৪", "১৪৫", "ফৌজদারি", "পুলিশ", "শান্তি", "শৃঙ্খলা"], "১৪৪ ও ১৪৫ ধারায় শান্তি-শৃঙ্খলা"),
+        (["জাল", "দলিল", "রেজিস্ট্রি", "বাতিল", "এজাহার", "থানা"], "জাল দলিল যাচাই ও আইনি ব্যবস্থা"),
+        (["খতিয়ান", "পর্চা", "নামজারি", "মিউটেশন", "কাগজ", "নথি", "প্রমাণ"], "খতিয়ান, পর্চা ও নামজারি যাচাই"),
+        (["সার্ভে", "মাপ", "সাক্ষ্য", "প্রতিবেশী", "নোটিশ", "আইনজীবী"], "সার্ভে, সাক্ষ্য ও আইনি নোটিশ"),
+        (["ই-নামজারি", "অনলাইন", "ডিজিটাল", "সীমানা", "সাইনবোর্ড", "চাষাবাদ"], "ডিজিটাল সেবা ও জমি সুরক্ষার উপায়"),
+        (["আপস", "লেনদেন", "দেওয়ানি", "আদালত", "মালিকানা", "দখল"], "মালিকানা, দখল ও স্থায়ী সমাধান"),
+    ]
+    fallback_titles = [
+        "দখল পুনরুদ্ধারের আইনি নিয়ম",
+        "প্রয়োজনীয় নথি ও প্রমাণ যাচাই",
+        "সতর্কতা ও করণীয় পদক্ষেপ",
+        "আদালত ও প্রশাসনিক প্রতিকার",
+        "জমি সুরক্ষায় বাস্তব পরামর্শ",
+        "ভুল এড়িয়ে চলার নির্দেশনা",
     ]
     for keys, sub_h in topic_rules:
         if any(k in joined for k in keys):
             return sub_h
-
+    return fallback_titles[clip_idx % len(fallback_titles)]
     clean_main = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(main_headline)).strip()
     words = clean_main.split()
     if len(words) >= 5:
@@ -2067,16 +2040,7 @@ def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int
         part = " ".join(words[half:] if clip_idx % 2 == 1 else words[:half]).strip()
         if len(part) >= 10:
             return part
-
-    fallback_titles = [
-        "মূল তথ্য ও গুরুত্বপূর্ণ নির্দেশনা",
-        "প্রয়োজনীয় ধাপ ও করণীয় তালিকা",
-        "সতর্কতা ও ভুল এড়ানোর উপায়",
-        "ব্যবহারিক সমাধান ও পরামর্শ",
-        "যাচাই-বাছাই ও বাস্তব দিক",
-        "চূড়ান্ত করণীয় ও সারসংক্ষেপ",
-    ]
-    return fallback_titles[clip_idx % len(fallback_titles)]
+    return f"গুরুত্বপূর্ণ দিক ও নির্দেশনা — অংশ {clip_idx + 1}"
 
 
 def _shorten_card_point(point_text: str, max_words: int = 12) -> str:
@@ -2163,13 +2127,7 @@ def create_dynamic_topic_graphic_clip(
         del img, scrim, draw
         gc.collect()
 
-        motion_modes = ["zoom_in", "pan_right", "zoom_out", "pan_left"]
-        _encode_lightweight_motion_clip_16x9(
-            card_png,
-            clip_mp4,
-            duration=duration,
-            motion_mode=motion_modes[clip_idx % len(motion_modes)],
-        )
+        _encode_lightweight_motion_clip_16x9(card_png, clip_mp4, duration=duration)
         if os.path.exists(card_png):
             os.remove(card_png)
         gc.collect()
@@ -2237,13 +2195,7 @@ def create_cinematic_scene_clip(
         del img, glow, draw
         gc.collect()
 
-        motion_modes = ["zoom_in", "pan_left", "zoom_out", "pan_right"]
-        _encode_lightweight_motion_clip_16x9(
-            scene_png,
-            scene_mp4,
-            duration=duration,
-            motion_mode=motion_modes[scene_idx % len(motion_modes)],
-        )
+        _encode_lightweight_motion_clip_16x9(scene_png, scene_mp4, duration=duration)
         if os.path.exists(scene_png):
             os.remove(scene_png)
         return scene_mp4 if (os.path.exists(scene_mp4) and os.path.getsize(scene_mp4) > 1024) else None
@@ -2290,28 +2242,23 @@ def _build_fallback_infographic_clips(
 
 
 def _detect_topic_domain(title: str, script: str, keywords: str) -> str:
-    txt = f"{title} {script[:1500]} {keywords}".lower()
-    domain_scores = {
-        "land_law": ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"],
-        "health_family": ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ", "রোগ", "পুষ্টি"],
-        "travel_passport": ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী", "ফ্লাইট", "এয়ারপোর্ট"],
-        "finance_govt": ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়", "বাজেট", "সরকারি"],
-        "education_career": ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি", "বিসিএস", "স্কিল", "কোর্স"],
-        "tech_digital": ["অনলাইন", "অ্যাপ", "ওয়েবসাইট", "এআই", "ai", "সাইবার", "ইন্টারনেট", "মোবাইল", "সফটওয়্যার", "ডিজিটাল"],
-        "agriculture_food": ["ধান", "চাল", "কৃষি", "চাষ", "খাবার", "পুষ্টি", "বাজার", "ফসল", "মাছ", "সবজি"],
-    }
-    best_dom = "general_info"
-    best_hits = 0
-    for dom, keys in domain_scores.items():
-        hits = sum(1 for k in keys if k in txt)
-        if hits > best_hits:
-            best_hits = hits
-            best_dom = dom
-    return best_dom
+    txt = f"{title} {script[:1200]} {keywords}".lower()
+    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
+        return "land_law"
+    if any(k in txt for k in ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]):
+        return "health_family"
+    if any(k in txt for k in ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী"]):
+        return "travel_passport"
+    if any(k in txt for k in ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়"]):
+        return "finance_govt"
+    if any(k in txt for k in ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি"]):
+        return "education_career"
+    return "general_info"
 
 
 def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]:
     kw_list = [k.strip() for k in str(keywords or "").split(",") if k.strip() and re.search(r"[A-Za-z]", k)]
+    combined_text = f"{title} {script}".lower()
     domain = _detect_topic_domain(title, script, keywords)
     domain_queries = {
         "land_law": [
@@ -2351,18 +2298,6 @@ def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]
             "handwriting notes notebook",
             "reading contract papers office",
         ],
-        "tech_digital": [
-            "typing laptop keyboard office",
-            "smartphone screen hand",
-            "modern workspace desk",
-            "digital data analytics",
-        ],
-        "agriculture_food": [
-            "green farm field harvest",
-            "fresh food market table",
-            "rice grain harvest",
-            "healthy kitchen ingredients",
-        ],
     }
     if domain in domain_queries:
         ordered = []
@@ -2374,7 +2309,22 @@ def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]
                 ordered.append(k)
         return ordered[:8]
 
-    defaults = ["reading notes desk", "calm office workspace", "everyday life home", "business consultation discussion", "notebook desk"]
+    topic_map = [
+        (["baby", "child", "শিশু", "বাচ্চা", "winter", "শীত", "cold", "সর্দি", "কাশি", "নিউমোনিয়া"], ["mother child care", "warm winter clothing", "sunny morning family", "healthy food family"]),
+        (["passport", "পাসপোর্ট", "visa", "ভিসা", "travel", "ভ্রমণ"], ["airport terminal", "travel passport", "airplane flight"]),
+        (["tax", "ট্যাক্স", "vat", "ভ্যাট", "customs", "কাস্টমস", "port", "বন্দর", "trade", "বাণিজ্য"], ["cargo ship port", "office finance", "business analytics"]),
+        (["company", "কোম্পানি", "business", "ব্যবসা", "registration", "নিবন্ধন", "office", "অফিস"], ["modern office meeting", "corporate teamwork", "business strategy"]),
+        (["health", "স্বাস্থ্য", "hospital", "চিকিৎসা", "medicine", "ওষুধ"], ["family wellness care", "healthy nutrition", "calm home care"]),
+        (["education", "শিক্ষা", "exam", "পরীক্ষা", "student", "ভর্তি", "university"], ["students studying library", "classroom learning", "notebook desk"]),
+        (["bank", "ব্যাংক", "loan", "ঋণ", "money", "টাকা", "card", "কার্ড", "online", "অনলাইন"], ["digital banking laptop", "financial chart", "smartphone payment"]),
+    ]
+    for triggers, mapped_kws in topic_map:
+        if any(t in combined_text for t in triggers):
+            for mk in mapped_kws:
+                if mk not in kw_list:
+                    kw_list.append(mk)
+
+    defaults = ["calm family home", "warm sunlight nature", "healthy lifestyle", "document reading", "daily routine"]
     for dk in defaults:
         if len(kw_list) >= 6:
             break
@@ -2383,7 +2333,9 @@ def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]
     return kw_list[:7]
 
 
+
 def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
+    """Rejects clips with heavy green-screen/chroma background or irrelevant medical scan visuals when not requested."""
     if not clip_path or not os.path.exists(clip_path):
         return True
     try:
@@ -2392,6 +2344,7 @@ def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
             if im is None:
                 continue
             rgb = im.convert("RGB")
+            # Sample pixels on a grid for speed and low memory
             w, h = rgb.size
             px = rgb.load()
             green_pixels = 0
@@ -2400,6 +2353,7 @@ def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
                 for x in range(0, w, 16):
                     r, g, b = px[x, y]
                     sampled += 1
+                    # Bright green screen / chroma key check
                     if g > 145 and (g - r) > 55 and (g - b) > 45:
                         green_pixels += 1
             im.close()
@@ -2419,8 +2373,6 @@ def _expand_diverse_stock_queries(keywords: str, title: str, script: str) -> Lis
         "travel_passport": ["travel planning desk", "boarding pass airport", "journey road view"],
         "finance_govt": ["accounting ledger desk", "office paperwork review", "calculator budget notes"],
         "education_career": ["library books study", "writing exam notes", "teacher student desk"],
-        "tech_digital": ["computer coding desk", "office tablet presentation", "modern technology work"],
-        "agriculture_food": ["farmer field nature", "organic produce table", "rural agriculture landscape"],
         "general_info": ["reading notes desk", "calm office workspace", "everyday life home"],
     }
     for ex in domain_extras.get(domain, []):
@@ -2466,8 +2418,6 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         "travel_passport": ["airport", "passport", "plane", "flight", "travel", "bag", "luggage", "ticket", "terminal", "journey", "street", "city"],
         "finance_govt": ["money", "bank", "office", "calculator", "paper", "document", "chart", "business", "computer", "laptop", "desk", "meeting"],
         "education_career": ["book", "study", "student", "school", "university", "write", "writing", "notebook", "desk", "read", "reading", "class", "pen"],
-        "tech_digital": ["computer", "laptop", "phone", "smartphone", "office", "desk", "screen", "work", "typing", "technology", "data"],
-        "agriculture_food": ["farm", "field", "crop", "harvest", "food", "grain", "rice", "plant", "nature", "market", "table"],
         "general_info": ["office", "desk", "paper", "book", "write", "home", "family", "city", "street", "meeting", "work", "talk"],
     }
     cur_domain = _detect_topic_domain(title, script, keywords)
@@ -2613,6 +2563,7 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     if not timeline_slots:
         timeline_slots = [(blank_png, round(safe_voice_dur, 3))]
 
+    # Render sequential RGBA PNG frames at 10 fps so PNG sequence preserves exact alpha with zero codec glitches
     seq_dir = os.path.join(sub_dir, "seq")
     os.makedirs(seq_dir, exist_ok=True)
     sub_fps = 10
@@ -2680,7 +2631,7 @@ def _build_base_visual_layer(
     _build_cinematic_backdrop_16x9(seed_clip, work_dir).convert("RGB").save(base_bg_png, "PNG")
 
     backdrop_motion_mp4 = os.path.join(work_dir, "base_backdrop_motion_16x9.mp4")
-    _encode_lightweight_motion_clip_16x9(base_bg_png, backdrop_motion_mp4, duration=8, motion_mode="zoom_in")
+    _encode_lightweight_motion_clip_16x9(base_bg_png, backdrop_motion_mp4, duration=8)
 
     valid_clips = [cp for cp in visual_clips if cp and os.path.exists(cp) and os.path.getsize(cp) > 1024]
     if not valid_clips:
@@ -2742,7 +2693,6 @@ def build_final_long_video(
     output_mp4: str,
     work_dir: str,
     script_text: str = "",
-    hook_override: str = "",
 ) -> float:
     probe = subprocess.run(
         [
@@ -2757,8 +2707,19 @@ def build_final_long_video(
     total_duration = voice_dur + OUTRO_DURATION
 
     seed_clip = visual_clips[0] if visual_clips else None
-    hook_line = _build_compelling_hook_line(title, hook_override, script_text)
-
+    substantive_pts = _extract_substantive_points(script_text, max_points=8)
+    actionable_pts = [
+        p for p in substantive_pts
+        if not ("?" in p or "কী" in p or "কেন" in p or "কীভাবে" in p or len(p) > 85)
+    ]
+    if actionable_pts:
+        hook_line = actionable_pts[0]
+    elif substantive_pts:
+        cand = substantive_pts[0]
+        words = cand.split()
+        hook_line = " ".join(words[:10]) + ("..." if len(words) > 10 else "")
+    else:
+        hook_line = f"সঠিক নিয়ম ও ধাপ না জানলে বড় ঝুঁকি বা ক্ষতি হতে পারে — {BRAND_NAME}"
     hook_mp4 = os.path.join(work_dir, "hook_banner_16x9.mp4")
     create_hook_banner_clip(title, hook_line, seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
 
@@ -2818,9 +2779,9 @@ def build_final_long_video(
                         "-f", "lavfi", "-i", f"sine=frequency={f2:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
                         "-f", "lavfi", "-i", f"sine=frequency={f3:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
                         "-filter_complex",
-                        f"[0:a]volume=0.014,lowpass=f=680,afade=t=in:st=0:d=0.8,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v1];"
-                        f"[1:a]volume=0.010,lowpass=f=820,afade=t=in:st=0.2:d=0.9,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v2];"
-                        f"[2:a]volume=0.008,lowpass=f=960,afade=t=in:st=0.4:d=1.0,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v3];"
+                        f"[0:a]volume=0.032,lowpass=f=750,afade=t=in:st=0:d=0.8,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v1];"
+                        f"[1:a]volume=0.022,lowpass=f=900,afade=t=in:st=0.2:d=0.9,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v2];"
+                        f"[2:a]volume=0.016,lowpass=f=1100,afade=t=in:st=0.4:d=1.0,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v3];"
                         "[v1][v2][v3]amix=inputs=3:duration=shortest,aformat=sample_fmts=fltp:channel_layouts=stereo",
                         "-t", f"{bar_dur:.2f}", bw,
                     ],
@@ -2852,8 +2813,7 @@ def build_final_long_video(
     f_parts = [
         f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,tpad=stop_mode=clone:stop_duration={OUTRO_DURATION:.2f}[v_base]",
         f"[v_base][2:v]overlay=W-w-36:32:enable='between(t,0,{voice_dur:.2f})'[v_wm]",
-        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",
-        f"[v_wm][sub_rgba]overlay=(W-w)/2:828:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
+        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",f"[v_wm][sub_rgba]overlay=(W-w)/2:828:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
         f"[v_sub]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
         f"[v_prog][4:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
         f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[thumb_cover]",
@@ -2862,14 +2822,14 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.08, BGM_VOICE_VOLUME * 0.95) if effective_bgm_path == BGM_FILE else 1.15
-        outro_vol = max(0.16, BGM_OUTRO_VOLUME * 1.10) if effective_bgm_path == BGM_FILE else 1.85
+        body_vol = max(0.45, BGM_VOICE_VOLUME * 3.8) if effective_bgm_path == BGM_FILE else 6.5
+        outro_vol = max(0.65, BGM_OUTRO_VOLUME * 3.8) if effective_bgm_path == BGM_FILE else 8.5
         f_parts.extend([
-            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2400,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
-            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
+            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
+            f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=3000,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[bgm_body][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f}[v_pad]",
-            f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.75':dropout_transition=0:normalize=0,volume=1.0[a_final]",
+            f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.0 1.0':dropout_transition=0:normalize=0,volume=1.05[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
@@ -2933,9 +2893,8 @@ def _upsert_publishing_row(
             return
         ws.update(f"A{r_num}:H{r_num}", [row_values])
     else:
-        next_row = (max(row_map.values()) + 1) if row_map else 2
         ws.append_row(row_values)
-        row_map[tid_u] = next_row
+        row_map[tid_u] = len(ws.get_all_values())
 
 
 def process_scheduled_publishes(spreadsheet, now_dt: datetime):
@@ -3105,8 +3064,9 @@ def main():
         if existing_prod:
             _, p_row = existing_prod
             p_status = str(p_row[pmap.get("Production Status", 2)] if len(p_row) > 2 else "").strip().upper()
-            if p_status == "REGENERATE_REQUESTED":
-                candidates.append((idx + 2, r, True))
+            if p_status != "REJECTED":
+                is_regen = (p_status == "REGENERATE_REQUESTED")
+                candidates.append((idx + 2, r, is_regen))
         else:
             candidates.append((idx + 2, r, False))
 
@@ -3116,9 +3076,11 @@ def main():
                 f"Requested TOPIC_ID '{TOPIC_ID}' was not found as an eligible row in Video Script. "
                 "No fallback topic was selected; verify the exact Topic ID and Production Status."
             )
-        print("ℹ️ No new or REGENERATE_REQUESTED scripts found to render.")
-        sync_publish_queues_from_production(spreadsheet, datetime.now())
-        return
+        if len(script_rows) > 1:
+            last_idx = len(script_rows) - 1
+            candidates = [(last_idx + 1, script_rows[last_idx], False)]
+        else:
+            raise RuntimeError("Video Script sheet has no data rows to process.")
 
     generated_count = 0
     for _, s_row, is_regen in candidates[:MAX_VIDEOS]:
@@ -3143,17 +3105,12 @@ def main():
             print(f"1. Generating natural voiceover & prosody for {tid}...")
             voice_wav, kinetic_segments = generate_natural_voiceover(cleaned_vo_script, work_dir)
             clean_hook_vo = strip_visual_stage_directions(hook_txt)
-            if clean_hook_vo and not any(seg.get("is_hook") for seg in kinetic_segments):
-                first_end = min(
-                    HOOK_DURATION,
-                    float(kinetic_segments[0]["start"]) - 0.05 if kinetic_segments and float(kinetic_segments[0]["start"]) > 0.25 else 3.2,
-                )
-                if first_end > 0.4:
-                    kinetic_segments.insert(0, {"text": clean_hook_vo, "start": 0.0, "end": first_end, "is_hook": True})
+            if clean_hook_vo:
+                kinetic_segments.insert(0, {"text": clean_hook_vo, "start": 0.0, "end": min(HOOK_DURATION, 4.5), "is_hook": True})
 
-            print("2. Building topic-adaptive 16:9 footage, live screenshot & substantive key-point cards...")
+            print("2. Building cinematic 16:9 footage, HomeBDinfo live screenshot & substantive key-point cards...")
             stock_clips = download_relevant_stock_clips(
-                keywords, work_dir, max_clips=10, title=clean_title_for_vo, script=cleaned_vo_script
+                keywords, work_dir, max_clips=18, title=clean_title_for_vo, script=cleaned_vo_script
             )
             substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
@@ -3202,7 +3159,6 @@ def main():
                 output_mp4=out_mp4,
                 work_dir=work_dir,
                 script_text=cleaned_vo_script,
-                hook_override=hook_txt,
             )
 
             print("5. Uploading release & sending Telegram streaming player + approval + Edit Script buttons...")
