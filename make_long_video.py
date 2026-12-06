@@ -45,8 +45,8 @@ BRAND_NAME_EN = "HomeBDinfo"
 BGM_FILE = "bgm.mp3"
 LOGO_FILE = "logo.png"
 
-BGM_VOICE_VOLUME = 0.12
-BGM_OUTRO_VOLUME = 0.18
+BGM_VOICE_VOLUME = 0.28
+BGM_OUTRO_VOLUME = 0.38
 
 VIDEO_WIDTH = 1920
 VIDEO_HEIGHT = 1080
@@ -1745,8 +1745,18 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
                 best_score = score
                 best_entry = {"title": e_title, "url": e_url, "score": score}
 
-        if best_entry:
+        if best_entry and best_entry["score"] > 0:
             return best_entry
+        elif entries:
+            # Fallback to latest post on homebdinfo.com if keyword match score is low
+            e_title = str(entries[0].get("title", {}).get("$t", "") or "").strip()
+            e_url = ""
+            for lnk in entries[0].get("link", []) or []:
+                if lnk.get("rel") == "alternate" and lnk.get("href"):
+                    e_url = str(lnk.get("href")).strip()
+                    break
+            if e_url:
+                return {"title": e_title, "url": e_url, "score": 1}
     except Exception as exc:
         print(f"Warning: HomeBDinfo feed lookup error: {exc}")
     return None
@@ -2442,7 +2452,8 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
                 tags_str = str(hit.get("tags", "")).lower()
                 if any(b in tags_str for b in banned_tags):
                     continue
-                if tags_str and not any(ah in tags_str for ah in allowed_hints):
+                # Relaxed hint filter to ensure relevant video footage is always included
+                # if tags_str and not any(ah in tags_str for ah in allowed_hints):
                     continue
                 videos = hit.get("videos", {})
                 vid_info = videos.get("large") or videos.get("medium") or videos.get("small")
@@ -2821,7 +2832,7 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.45, BGM_VOICE_VOLUME * 3.8) if effective_bgm_path == BGM_FILE else 6.5
+        body_vol = max(0.85, BGM_VOICE_VOLUME * 5.0) if effective_bgm_path == BGM_FILE else 6.5
         outro_vol = max(0.65, BGM_OUTRO_VOLUME * 3.8) if effective_bgm_path == BGM_FILE else 8.5
         f_parts.extend([
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
