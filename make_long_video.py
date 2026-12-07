@@ -565,7 +565,7 @@ def split_clauses_for_tts(script: str) -> List[Dict]:
     clauses = []
     total_s = len(raw_sentences)
     for s_idx, sent in enumerate(raw_sentences):
-        if len(sent) > 135:
+        if len(sent) > 125:
             sub_parts = [sp.strip() for sp in re.split(r"(?<=[,;:])\s+", sent) if sp.strip()]
         else:
             sub_parts = [sent]
@@ -577,7 +577,7 @@ def split_clauses_for_tts(script: str) -> List[Dict]:
         for sp in sub_parts:
             if not merged:
                 merged.append(sp)
-            elif len(merged[-1]) + len(sp) + 1 <= 145 and (len(sp) < 36 or len(merged[-1]) < 36):
+            elif len(merged[-1]) + len(sp) + 1 <= 130 and (len(sp) < 30 or len(merged[-1]) < 30):
                 merged[-1] = f"{merged[-1]} {sp}".strip()
             else:
                 merged.append(sp)
@@ -614,23 +614,23 @@ def get_natural_human_prosody(clause_info: Dict) -> Tuple[str, str, float]:
     is_end = clause_info["is_sentence_end"]
     has_num_date = _has_important_number_or_date(txt)
 
-    pause = 0.30 if is_end else 0.12
+    pause = 0.28 if is_end else 0.10
     if has_num_date:
-        pause += 0.14 if is_end else 0.08
+        pause += 0.12 if is_end else 0.06
 
     if s_idx == 0 and not is_end:
-        return "+0%", "+0Hz", max(0.14, pause)
+        return "+0%", "+0Hz", max(0.12, pause)
     if "?" in txt or any(w in txt for w in ["কীভাবে", "কেন", "কী", "কত", "কখন"]):
         return "+0%", "+1Hz", pause + 0.04
     if s_idx >= max(1, total_s - 1) and is_end:
-        return "-1%", "-1Hz", max(0.38, pause + 0.04)
+        return "-1%", "-1Hz", max(0.35, pause + 0.04)
 
     if has_num_date:
-        return "-1%", "+0Hz", min(0.55, pause)
+        return "-1%", "+0Hz", min(0.50, pause)
 
     if is_end:
         return "+0%", "+0Hz", pause
-    return "+0%", "+0Hz", 0.11
+    return "+0%", "+0Hz", 0.10
 
 
 async def _synthesize_phrase(text: str, out_path: str, rate: str, pitch: str, voice: str = VOICE_NAME):
@@ -638,7 +638,7 @@ async def _synthesize_phrase(text: str, out_path: str, rate: str, pitch: str, vo
     await comm.save(out_path)
 
 
-def split_kinetic_chunks(sentence: str, max_chars: int = 54) -> List[str]:
+def split_kinetic_chunks(sentence: str, max_chars: int = 50) -> List[str]:
     words = sentence.split()
     chunks, cur, cur_len = [], [], 0
     for w in words:
@@ -655,6 +655,22 @@ def split_kinetic_chunks(sentence: str, max_chars: int = 54) -> List[str]:
         chunks[-2] = f"{chunks[-2]} {chunks[-1]}".strip()
         chunks.pop()
     return chunks
+
+
+def _get_media_duration(media_path: str, default_dur: float = 0.50) -> float:
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", media_path,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return max(0.10, float(probe.stdout.strip()))
+    except Exception:
+        return default_dur
 
 
 def _ensure_valid_pcm_wav(src_wav: str, dst_wav: str, min_dur: float = 0.15):
@@ -720,7 +736,25 @@ def _concat_wav_files_via_list(wav_files: List[str], out_wav: str, work_dir: str
                 pass
 
 
+def _syllable_weight(token: str) -> float:
+    """Estimate relative speaking weight of a word/token in Bangla & mixed text."""
+    t = re.sub(r"[^\w\u0980-\u09FF]+", "", token)
+    if not t:
+        return 0.4
+    if re.fullmatch(r"[A-Za-z0-9]+", t):
+        return max(1.0, len(t) * 0.35)
+    # Count Bengali vowels / matras / independent vowels as rough syllable units
+    vowels = re.findall(r"[\u0985-\u0994\u09BE-\u09CC\u09D7]", t)
+    consonants = re.findall(r"[\u0995-\u09B9\u09DC-\u09DF\u09CE]", t)
+    weight = max(1.0, float(len(vowels)) + 0.35 * max(0, len(consonants) - len(vowels)))
+    return weight
+
+
 def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Dict]]:
+    """
+    Synthesizes speech chunk-by-chunk / clause-by-clause and measures actual
+    spoken duration for every subtitle chunk so voice & subtitles stay aligned.
+    """
     cleaned = clean_voiceover_script(script)
     clauses = split_clauses_for_tts(cleaned)
 
@@ -731,72 +765,136 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
     for idx, c_info in enumerate(clauses):
         clause_text = c_info["text"]
         rate, pitch, end_pause = get_natural_human_prosody(c_info)
+        chunks = split_kinetic_chunks(clause_text, max_chars=50)
+        if not chunks:
+            chunks = [clause_text]
 
-        raw_mp3 = os.path.join(work_dir, f"tts_{idx}.mp3")
-        raw_wav = os.path.join(work_dir, f"tts_raw_{idx}.wav")
-        wav_seg = os.path.join(work_dir, f"tts_{idx}.wav")
-
-        tts_ok = False
-        try:
-            asyncio.run(_synthesize_phrase(clause_text, raw_mp3, rate, pitch, voice=VOICE_NAME))
-            if os.path.exists(raw_mp3) and os.path.getsize(raw_mp3) > 100:
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-threads", "2", "-i", raw_mp3,
-                        "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", raw_wav,
-                    ],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                _ensure_valid_pcm_wav(raw_wav, wav_seg, min_dur=0.20)
-                tts_ok = os.path.exists(wav_seg) and os.path.getsize(wav_seg) > 44
-        except Exception as exc:
-            print(f"Warning: TTS segment {idx} fallback to silence: {exc}")
-
-        for tmp_f in (raw_mp3, raw_wav):
-            if os.path.exists(tmp_f):
-                try:
-                    os.remove(tmp_f)
-                except Exception:
-                    pass
-
-        if not tts_ok:
-            _ensure_valid_pcm_wav("", wav_seg, min_dur=0.80)
-
-        probe = subprocess.run(
-            [
-                "ffprobe", "-v", "error", "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1", wav_seg,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        try:
-            dur = max(0.20, float(probe.stdout.strip()))
-        except Exception:
-            dur = 0.50
-
-        segment_files.append(wav_seg)
+        chunk_weights = [sum(_syllable_weight(w) for w in ch.split()) or 1.0 for ch in chunks]
+        total_weight = sum(chunk_weights) or 1.0
 
         clause_start = current_time
-        current_time += dur
+        clause_actual_dur = 0.0
 
-        chunks = split_kinetic_chunks(clause_text, max_chars=54)
-        total_chars = sum(len(c) for c in chunks) or 1
-        t_cursor = clause_start
-        for c_i, ch in enumerate(chunks):
-            ch_dur = dur * (len(ch) / total_chars)
-            kinetic_segments.append(
-                {
-                    "text": ch,
-                    "start": t_cursor,
-                    "end": t_cursor + ch_dur + (end_pause if c_i == len(chunks) - 1 else 0.0),
-                    "is_hook": (c_info["is_hook"] and c_i == 0),
-                }
-            )
-            t_cursor += ch_dur
+        # Synthesize each subtitle chunk individually when feasible so every
+        # subtitle segment gets its exact spoken duration from Edge-TTS.
+        per_chunk_durs: List[float] = []
+        per_chunk_wavs: List[str] = []
+        all_chunks_ok = len(chunks) <= 4
+
+        if all_chunks_ok:
+            for c_i, ch_txt in enumerate(chunks):
+                ch_mp3 = os.path.join(work_dir, f"tts_{idx}_{c_i}.mp3")
+                ch_raw_wav = os.path.join(work_dir, f"tts_raw_{idx}_{c_i}.wav")
+                ch_wav = os.path.join(work_dir, f"tts_{idx}_{c_i}.wav")
+                ch_ok = False
+                try:
+                    asyncio.run(_synthesize_phrase(ch_txt, ch_mp3, rate, pitch, voice=VOICE_NAME))
+                    if os.path.exists(ch_mp3) and os.path.getsize(ch_mp3) > 100:
+                        subprocess.run(
+                            [
+                                "ffmpeg", "-y", "-threads", "2", "-i", ch_mp3,
+                                "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", ch_raw_wav,
+                            ],
+                            check=True,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        _ensure_valid_pcm_wav(ch_raw_wav, ch_wav, min_dur=0.18)
+                        ch_ok = os.path.exists(ch_wav) and os.path.getsize(ch_wav) > 44
+                except Exception as exc:
+                    print(f"Warning: TTS chunk {idx}.{c_i} fallback: {exc}")
+                    ch_ok = False
+                finally:
+                    for tmp_p in (ch_mp3, ch_raw_wav):
+                        if os.path.exists(tmp_p):
+                            try:
+                                os.remove(tmp_p)
+                            except Exception:
+                                pass
+
+                if not ch_ok:
+                    all_chunks_ok = False
+                    break
+
+                cdur = _get_media_duration(ch_wav, default_dur=max(0.45, len(ch_txt) * 0.06))
+                per_chunk_durs.append(cdur)
+                per_chunk_wavs.append(ch_wav)
+
+        if all_chunks_ok and per_chunk_wavs:
+            t_cursor = clause_start
+            for c_i, (ch_txt, cdur, ch_wav) in enumerate(zip(chunks, per_chunk_durs, per_chunk_wavs)):
+                segment_files.append(ch_wav)
+                seg_start = t_cursor
+                seg_end = seg_start + cdur + (end_pause * 0.65 if c_i == len(chunks) - 1 else 0.04)
+                kinetic_segments.append(
+                    {
+                        "text": ch_txt,
+                        "start": seg_start,
+                        "end": seg_end,
+                        "is_hook": (c_info["is_hook"] and c_i == 0),
+                    }
+                )
+                t_cursor += cdur
+                clause_actual_dur += cdur
+            current_time = clause_start + clause_actual_dur
+        else:
+            for pw in per_chunk_wavs:
+                if os.path.exists(pw):
+                    try:
+                        os.remove(pw)
+                    except Exception:
+                        pass
+
+            raw_mp3 = os.path.join(work_dir, f"tts_{idx}.mp3")
+            raw_wav = os.path.join(work_dir, f"tts_raw_{idx}.wav")
+            wav_seg = os.path.join(work_dir, f"tts_{idx}.wav")
+            tts_ok = False
+            try:
+                asyncio.run(_synthesize_phrase(clause_text, raw_mp3, rate, pitch, voice=VOICE_NAME))
+                if os.path.exists(raw_mp3) and os.path.getsize(raw_mp3) > 100:
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-threads", "2", "-i", raw_mp3,
+                            "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", raw_wav,
+                        ],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    _ensure_valid_pcm_wav(raw_wav, wav_seg, min_dur=0.20)
+                    tts_ok = os.path.exists(wav_seg) and os.path.getsize(wav_seg) > 44
+            except Exception as exc:
+                print(f"Warning: TTS segment {idx} fallback to silence: {exc}")
+            finally:
+                for tmp_f in (raw_mp3, raw_wav):
+                    if os.path.exists(tmp_f):
+                        try:
+                            os.remove(tmp_f)
+                        except Exception:
+                            pass
+
+            if not tts_ok:
+                _ensure_valid_pcm_wav("", wav_seg, min_dur=0.80)
+
+            dur = _get_media_duration(wav_seg, default_dur=0.50)
+            segment_files.append(wav_seg)
+
+            t_cursor = clause_start
+            for c_i, (ch_txt, w_val) in enumerate(zip(chunks, chunk_weights)):
+                ch_dur = dur * (w_val / total_weight)
+                seg_start = t_cursor
+                seg_end = seg_start + ch_dur + (end_pause * 0.65 if c_i == len(chunks) - 1 else 0.04)
+                kinetic_segments.append(
+                    {
+                        "text": ch_txt,
+                        "start": seg_start,
+                        "end": seg_end,
+                        "is_hook": (c_info["is_hook"] and c_i == 0),
+                    }
+                )
+                t_cursor += ch_dur
+
+            current_time = clause_start + dur
 
         if end_pause > 0:
             sil_wav = os.path.join(work_dir, f"sil_{idx}.wav")
@@ -823,6 +921,14 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
     final_voice_wav = os.path.join(work_dir, "voiceover_full.wav")
 
     _concat_wav_files_via_list(segment_files, raw_concat_wav, work_dir)
+    actual_total_voice_dur = _get_media_duration(raw_concat_wav, default_dur=max(1.0, current_time))
+
+    # Scale segment timestamps proportionally if filter/concat length has minor drift
+    if current_time > 0.1 and abs(actual_total_voice_dur - current_time) > 0.02:
+        scale_factor = actual_total_voice_dur / current_time
+        for kseg in kinetic_segments:
+            kseg["start"] = round(max(0.0, float(kseg["start"]) * scale_factor), 3)
+            kseg["end"] = round(max(kseg["start"] + 0.12, float(kseg["end"]) * scale_factor), 3)
 
     subprocess.run(
         [
@@ -1651,7 +1757,7 @@ def build_animated_outro_clip(out_mp4: str, work_dir: str, duration: float = OUT
 
 
 # ---------------------------------------------------------
-# 6. HOMEBDINFO LIVE AD-FREE SCREENSHOT, STOCK & KEY-POINT CARDS
+# 6. CLOUDFLARE-SAFE SCREENSHOT GUARD, STOCK & KEY-POINT CARDS
 # ---------------------------------------------------------
 def _extract_animated_frames_from_clip(
     clip_path: Optional[str],
@@ -1665,15 +1771,7 @@ def _extract_animated_frames_from_clip(
     if not clip_path or not os.path.exists(clip_path) or os.path.getsize(clip_path) < 1024:
         return frames_out
 
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip_path],
-        capture_output=True, text=True
-    )
-    try:
-        cdur = max(0.5, float(probe.stdout.strip()))
-    except Exception:
-        cdur = 5.0
-
+    cdur = _get_media_duration(clip_path, default_dur=5.0)
     tmp_dir = os.path.join(work_dir, f"{prefix}_{int(time.time()*1000)}_{random.randint(100,999)}")
     os.makedirs(tmp_dir, exist_ok=True)
     try:
@@ -1844,7 +1942,7 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
 
 def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: str = "") -> Optional[Dict]:
     feed_url = "https://www.homebdinfo.com/feeds/posts/default?alt=json"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"}
     try:
         resp = requests.get(feed_url, headers=headers, timeout=20)
         resp.raise_for_status()
@@ -1992,6 +2090,10 @@ def capture_homebdinfo_adfree_screenshot_clip(
     work_dir: str,
     duration: int = 10,
 ) -> Optional[str]:
+    """
+    Captures an ad-free HomeBDinfo article clip ONLY if the page renders real
+    article content and does NOT show a Cloudflare security/challenge screen.
+    """
     if not PLAYWRIGHT_AVAILABLE:
         print("ℹ️ Playwright not installed; skipping live HomeBDinfo screenshot.")
         return None
@@ -2003,11 +2105,22 @@ def capture_homebdinfo_adfree_screenshot_clip(
 
     target_url = article["url"]
     article_title = article.get("title", BRAND_NAME_EN)
-    print(f"🌐 Capturing ad-free HomeBDinfo article: {target_url}")
+    print(f"🌐 Checking ad-free HomeBDinfo article: {target_url}")
 
     raw_png = os.path.join(work_dir, "homebdinfo_raw_shot.png")
     framed_png = os.path.join(work_dir, "homebdinfo_browser_frame.png")
     out_clip = os.path.join(work_dir, "homebdinfo_live_clip_16x9.mp4")
+
+    challenge_markers = [
+        "performing security verification",
+        "verifying...",
+        "just a moment",
+        "this website uses a security service to protect against malicious bots",
+        "cf-browser-verification",
+        "challenge-platform",
+        "checking your browser",
+        "enable javascript and cookies to continue",
+    ]
 
     cleanup_js = """
     () => {
@@ -2061,18 +2174,51 @@ def capture_homebdinfo_adfree_screenshot_clip(
             }
         `;
         document.head.appendChild(style);
+        return {
+            title: document.title || '',
+            bodyText: (document.body ? document.body.innerText : '').toLowerCase(),
+            hasChallengeDom: Boolean(
+                document.querySelector('#challenge-running, #challenge-stage, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')
+            )
+        };
     }
     """
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
-            context = browser.new_context(viewport={"width": 1440, "height": 960}, ignore_https_errors=True)
+            browser = p.chromium.launch(
+                headless=True,
+                args=[
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-blink-features=AutomationControlled",
+                ],
+            )
+            context = browser.new_context(
+                viewport={"width": 1440, "height": 960},
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                ignore_https_errors=True,
+            )
             page = context.new_page()
             page.set_default_timeout(25000)
             page.goto(target_url, wait_until="domcontentloaded")
-            page.wait_for_timeout(1500)
-            page.evaluate(cleanup_js)
+            page.wait_for_timeout(2500)
+
+            page_info = page.evaluate(cleanup_js) or {}
+            body_text = str(page_info.get("bodyText", ""))
+            page_title = str(page_info.get("title", "")).lower()
+            has_cf_dom = bool(page_info.get("hasChallengeDom", False))
+
+            if has_cf_dom or any(m in body_text or m in page_title for m in challenge_markers):
+                print("🛡️ Blocked Cloudflare challenge page from appearing in video screenshot.")
+                browser.close()
+                return None
+
+            if len(body_text.strip()) < 120:
+                print("ℹ️ Page body too short or blocked; skipping screenshot clip.")
+                browser.close()
+                return None
+
             page.wait_for_timeout(500)
             page.screenshot(path=raw_png, full_page=True)
             browser.close()
@@ -2187,6 +2333,27 @@ def _shorten_card_point(point_text: str, max_words: int = 12) -> str:
     return f"{trimmed}।"
 
 
+def _pick_relevant_card_footage(
+    bg_footage_clip: Optional[str],
+    candidate_clips: Optional[List[str]],
+    clip_idx: int,
+) -> Optional[str]:
+    """Selects a non-chart, non-card real/motion footage clip for inside card animation sets."""
+    pool: List[str] = []
+    if candidate_clips:
+        for cp in candidate_clips:
+            if cp and os.path.exists(cp) and os.path.getsize(cp) > 1024:
+                bname = os.path.basename(cp)
+                if "motion_card_" not in bname and "tv_card_frames_" not in bname:
+                    pool.append(cp)
+    if bg_footage_clip and os.path.exists(bg_footage_clip) and os.path.getsize(bg_footage_clip) > 1024:
+        if bg_footage_clip not in pool:
+            pool.insert(0, bg_footage_clip)
+    if not pool:
+        return None
+    return pool[clip_idx % len(pool)]
+
+
 def create_dynamic_topic_graphic_clip(
     headline: str,
     bullet_points: List[str],
@@ -2194,7 +2361,12 @@ def create_dynamic_topic_graphic_clip(
     clip_idx: int,
     duration: int = 8,
     bg_footage_clip: Optional[str] = None,
+    footage_pool: Optional[List[str]] = None,
 ) -> Optional[str]:
+    """
+    Renders animated topic point cards enriched with smooth motion footage
+    in both the PiP footage window and soft cinematic card backdrop.
+    """
     try:
         card_frames_dir = os.path.join(work_dir, f"tv_card_frames_{clip_idx}")
         os.makedirs(card_frames_dir, exist_ok=True)
@@ -2205,8 +2377,9 @@ def create_dynamic_topic_graphic_clip(
         n_frames = max(1, safe_dur * anim_fps)
 
         layout_mode = clip_idx % 4
+        chosen_footage = _pick_relevant_card_footage(bg_footage_clip, footage_pool, clip_idx)
 
-        base_bg = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
+        base_bg = _build_cinematic_backdrop_16x9(chosen_footage, work_dir)
         veil_alpha = 148 if layout_mode == 1 else 78
         veil_col = (15, 23, 42, veil_alpha) if layout_mode == 1 else (255, 255, 255, veil_alpha)
         veil = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), veil_col)
@@ -2215,9 +2388,9 @@ def create_dynamic_topic_graphic_clip(
         veil.close()
 
         pip_frames = _extract_animated_frames_from_clip(
-            bg_footage_clip,
+            chosen_footage,
             work_dir=work_dir,
-            target_count=min(16, max(4, n_frames // 2)),
+            target_count=min(24, max(6, n_frames // 2)),
             out_w=640,
             out_h=380,
             prefix=f"card_pip_{clip_idx}",
@@ -2228,6 +2401,8 @@ def create_dynamic_topic_graphic_clip(
         en_h = find_font(LATIN_FONT_PATHS, 42)
         bn_pt = find_font(BENGALI_FONT_PATHS, 34)
         en_pt = find_font(LATIN_FONT_PATHS, 32)
+        bn_badge = find_font(BENGALI_FONT_PATHS, 20)
+        en_badge = find_font(LATIN_FONT_PATHS, 20)
 
         probe_draw = ImageDraw.Draw(backdrop)
         h_lines = wrap_text_by_pixel(probe_draw, clean_head, bn_h, en_h, 1120)[:2]
@@ -2287,6 +2462,8 @@ def create_dynamic_topic_graphic_clip(
                     resized_pip.close()
                     mask.close()
                     draw = ImageDraw.Draw(frame)
+                    draw.rounded_rectangle([fx0 + 22, fy0 + 20, fx0 + 148, fy0 + 50], radius=14, fill=(15, 23, 42, 190))
+                    render_mixed_text_line(draw, fx0 + 34, fy0 + 25, "LIVE FOOTAGE", bn_badge, en_badge, fill=(74, 222, 128, 255))
 
                 bar_w = int((fw - 56) * prog)
                 draw.rounded_rectangle([fx0 + 28, fy1 - 30, fx1 - 28, fy1 - 20], radius=5, fill=(255, 255, 255, 80))
@@ -2583,6 +2760,7 @@ def _build_fallback_infographic_clips(
             clip_idx=100 + g_idx,
             duration=8,
             bg_footage_clip=seed_clip,
+            footage_pool=[seed_clip] if seed_clip else None,
         )
         if card_clip:
             clips.append(card_clip)
@@ -2885,7 +3063,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 
     if not downloaded:
         if not pixabay_key and not pexels_key:
-            print("ℹ️ PIXABAY_API_KEY / PEXELS_API_KEY সেট নেই; মোশন গ্রাফিক্স ফুটেজ ও লাইভ স্ক্রিনশট ব্যবহার করা হচ্ছে।")
+            print("ℹ️ PIXABAY_API_KEY / PEXELS_API_KEY সেট নেই; মোশন গ্রাফিক্স ফুটেজ ব্যবহার করা হচ্ছে।")
         extra_motion = _create_animated_motion_graphic_footage_fallback(
             title=title, script=script, work_dir=work_dir, count=max(3, min(5, remaining_slots or 4))
         )
@@ -2931,7 +3109,7 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
     for idx, seg in enumerate(kinetic_segments):
         st = max(0.0, float(seg.get("start", 0.0)))
         en = min(safe_voice_dur, float(seg.get("end", st)))
-        if st >= safe_voice_dur or en <= st + 0.05:
+        if st >= safe_voice_dur or en <= st + 0.04:
             continue
         txt = strip_visual_stage_directions(str(seg.get("text", "")))
         if not txt:
@@ -2944,23 +3122,24 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
         except Exception as exc:
             print(f"Warning: subtitle frame {idx} skipped: {exc}")
 
-    raw_items.sort(key=lambda x: x[0])
+    raw_items.sort(key=lambda x: (x[0], x[1]))
 
+    # Resolve overlapping segments cleanly so earlier/later captions never collide
     timeline_slots = []
     cursor = 0.0
     for st, en, kp in raw_items:
         actual_start = max(cursor, st)
-        actual_end = max(actual_start + 0.30, en)
         if actual_start >= safe_voice_dur:
             break
-        actual_end = min(safe_voice_dur, actual_end)
-        if actual_start - cursor >= 0.04:
+        actual_end = min(safe_voice_dur, max(actual_start + 0.25, en))
+        if actual_end <= actual_start + 0.04:
+            continue
+        if actual_start - cursor >= 0.03:
             timeline_slots.append((blank_png, round(actual_start - cursor, 3)))
-        if actual_end - actual_start >= 0.04:
-            timeline_slots.append((kp, round(actual_end - actual_start, 3)))
-            cursor = actual_end
+        timeline_slots.append((kp, round(actual_end - actual_start, 3)))
+        cursor = actual_end
 
-    if safe_voice_dur - cursor >= 0.04:
+    if safe_voice_dur - cursor >= 0.03:
         timeline_slots.append((blank_png, round(safe_voice_dur - cursor, 3)))
 
     if not timeline_slots:
@@ -2968,7 +3147,7 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
 
     seq_dir = os.path.join(sub_dir, "seq")
     os.makedirs(seq_dir, exist_ok=True)
-    sub_fps = 10
+    sub_fps = 15
     total_seq_frames = max(1, int(math.ceil(safe_voice_dur * sub_fps)))
 
     slot_intervals = []
@@ -2983,7 +3162,7 @@ def build_subtitle_overlay_track(kinetic_segments: List[Dict], voice_dur: float,
         t_mid = (f_i + 0.5) / sub_fps
         chosen = blank_png
         for s0, s1, ip in slot_intervals:
-            if s0 <= t_mid <= s1:
+            if s0 <= t_mid < s1:
                 chosen = ip
                 break
         if chosen != last_img_p:
@@ -3063,23 +3242,8 @@ def _build_base_visual_layer(
             extra_stock = stock_only[(idx // 2) % len(stock_only)]
             if extra_stock != clip:
                 timeline_clips.append(extra_stock)
-                p_st = subprocess.run(
-                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", extra_stock],
-                    capture_output=True, text=True
-                )
-                try:
-                    elapsed += max(2.0, float(p_st.stdout.strip()))
-                except Exception:
-                    elapsed += 6.0
-        probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip],
-            capture_output=True, text=True
-        )
-        try:
-            cdur = max(2.0, float(probe.stdout.strip()))
-        except Exception:
-            cdur = 7.0
-        elapsed += cdur
+                elapsed += _get_media_duration(extra_stock, default_dur=6.0)
+        elapsed += _get_media_duration(clip, default_dur=7.0)
         idx += 1
 
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
@@ -3109,16 +3273,7 @@ def build_final_long_video(
     work_dir: str,
     script_text: str = "",
 ) -> float:
-    probe = subprocess.run(
-        [
-            "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", voice_wav,
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    voice_dur = max(2.0, float(probe.stdout.strip()))
+    voice_dur = _get_media_duration(voice_wav, default_dur=2.0)
     if thumbnail_jpg and not os.path.exists(thumbnail_jpg):
         create_thumbnail_jpg(title, visual_clips, thumbnail_jpg, work_dir)
     total_duration = voice_dur + OUTRO_DURATION
@@ -3524,9 +3679,14 @@ def main():
             voice_wav, kinetic_segments = generate_natural_voiceover(cleaned_vo_script, work_dir)
             clean_hook_vo = strip_visual_stage_directions(hook_txt)
             if clean_hook_vo:
-                kinetic_segments.insert(0, {"text": clean_hook_vo, "start": 0.0, "end": min(HOOK_DURATION, 4.5), "is_hook": True})
+                hook_end = min(HOOK_DURATION, 4.2)
+                if kinetic_segments:
+                    first_start = float(kinetic_segments[0].get("start", 0.0))
+                    hook_end = min(hook_end, max(1.2, first_start - 0.05)) if first_start > 1.3 else min(hook_end, 2.2)
+                if hook_end > 0.6:
+                    kinetic_segments.insert(0, {"text": clean_hook_vo, "start": 0.0, "end": hook_end, "is_hook": True})
 
-            print("2. Building cinematic 16:9 scenes, footage, HomeBDinfo live screenshot & substantive key-point cards...")
+            print("2. Building cinematic 16:9 scenes, footage, Cloudflare-safe screenshot & substantive key-point cards...")
             stock_clips = download_relevant_stock_clips(
                 keywords, work_dir, max_clips=18, title=clean_title_for_vo, script=cleaned_vo_script
             )
@@ -3544,14 +3704,20 @@ def main():
 
             card_count = max(2, min(5, math.ceil(max(1, len(substantive_pts)) / 3)))
             card_clips = []
-            bg_pool = cinematic_clips + stock_clips
+            footage_candidates = stock_clips + cinematic_clips
             for c_idx in range(card_count):
                 pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
                 if not pts:
                     pts = substantive_pts[:2] if substantive_pts else [clean_title_for_vo]
-                bg_seed = bg_pool[c_idx % len(bg_pool)] if bg_pool else None
+                bg_seed = footage_candidates[c_idx % len(footage_candidates)] if footage_candidates else None
                 m_clip = create_dynamic_topic_graphic_clip(
-                    clean_title_for_vo, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
+                    clean_title_for_vo,
+                    pts,
+                    work_dir,
+                    c_idx,
+                    duration=7,
+                    bg_footage_clip=bg_seed,
+                    footage_pool=stock_clips if stock_clips else cinematic_clips,
                 )
                 if m_clip:
                     card_clips.append(m_clip)
