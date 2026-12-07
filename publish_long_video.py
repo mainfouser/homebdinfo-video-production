@@ -127,7 +127,7 @@ def generate_long_video_seo(title, voiceover_text, yt_desc_sheet, fb_cap_sheet, 
         "শুধুমাত্র Valid JSON রিটার্ন করো:\n"
         '{"yt_title":"...","yt_description":"...","yt_tags":["..."],"fb_caption":"..."}'
     )
-    models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
     for m_name in models:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_API_KEY}"
