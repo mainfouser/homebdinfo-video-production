@@ -532,12 +532,12 @@ def clean_voiceover_script(text: str) -> str:
     t = re.sub(r"```[\s\S]*?```", " ", t)
     t = re.sub(
         r"(?:হোম\s*বিডি\s*ইনফো\s*(?:ডট\s*কম)?|HomeBDinfo|HomeBDInfo)\s*\(?homebdinfo\.com\)?",
-        BRAND_NAME,
+        "এই নির্দেশিকায়",
         t,
         flags=re.IGNORECASE,
     )
-    t = re.sub(r"https?://(?:www\.)?homebdinfo\.com\S*", BRAND_NAME, t, flags=re.IGNORECASE)
-    t = re.sub(r"(?:www\.)?homebdinfo\.com", BRAND_NAME, t, flags=re.IGNORECASE)
+    t = re.sub(r"https?://(?:www\.)?homebdinfo\.com\S*", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"(?:www\.)?homebdinfo\.com", "", t, flags=re.IGNORECASE)
 
     t = re.sub(
         r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]+",
@@ -554,7 +554,7 @@ def clean_voiceover_script(text: str) -> str:
     t = re.sub(r"\s*[—–-]\s*", ", ", t)
     t = normalize_salam_and_headings(t)
     t = re.sub(r"\s+", " ", t).strip()
-    return t or f"{BRAND_NAME} এর বিশেষ আলোচনায় আপনাকে স্বাগতম।"
+    return t or "আজকের বিশেষ আলোচনায় আপনাকে স্বাগতম।"
 
 
 def split_clauses_for_tts(script: str) -> List[Dict]:
@@ -1087,95 +1087,44 @@ def _build_cinematic_backdrop_16x9(seed_clip: Optional[str], work_dir: str) -> I
 
 
 def create_minimal_watermark_png(out_path: str):
-    bn_font = find_font(BENGALI_FONT_PATHS, 23)
-    en_font = find_font(LATIN_FONT_PATHS, 23)
-    probe_img = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
-    pdraw = ImageDraw.Draw(probe_img)
-    txt_w = measure_mixed_text_width(pdraw, BRAND_NAME_EN, bn_font, en_font)
-
-    has_logo = os.path.exists(LOGO_FILE)
-    logo_badge_size = 38 if has_logo else 0
-    logo_space = 48 if has_logo else 0
-    w = max(226, logo_space + txt_w + 36)
-    h = 52
-
+    """Render strictly a clean transparent logo watermark (no brand name text or pill badge)."""
+    w, h = 112, 84
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
 
-    draw.rounded_rectangle(
-        [1, 1, w - 1, h - 1],
-        radius=26,
-        fill=(255, 255, 255, 138),
-        outline=(255, 255, 255, 210),
-        width=1,
-    )
-    draw.rounded_rectangle(
-        [2, 2, w - 2, h - 2],
-        radius=25,
-        outline=(15, 23, 42, 42),
-        width=1,
-    )
-
-    text_x = 18
-    if has_logo:
+    if os.path.exists(LOGO_FILE):
         try:
             raw_logo = Image.open(LOGO_FILE).convert("RGBA")
             bbox = raw_logo.getbbox()
             if bbox:
                 raw_logo = raw_logo.crop(bbox)
 
-            target_inner = 28
-            ratio = min(target_inner / float(max(1, raw_logo.width)), target_inner / float(max(1, raw_logo.height)))
-            lw = max(16, int(round(raw_logo.width * ratio)))
-            lh = max(16, int(round(raw_logo.height * ratio)))
+            max_w, max_h = 92, 68
+            ratio = min(
+                max_w / float(max(1, raw_logo.width)),
+                max_h / float(max(1, raw_logo.height)),
+            )
+            lw = max(24, int(round(raw_logo.width * ratio)))
+            lh = max(24, int(round(raw_logo.height * ratio)))
             resized_logo = raw_logo.resize((lw, lh), Image.Resampling.LANCZOS)
 
-            mask = Image.new("L", (lw, lh), 0)
-            mdraw = ImageDraw.Draw(mask)
-            mdraw.ellipse([0, 0, lw - 1, lh - 1], fill=255)
+            r_ch, g_ch, b_ch, a_ch = resized_logo.split()
+            # If the source logo has no real transparency (all opaque white/box), keep subtle alpha
+            if a_ch.getextrema()[0] >= 250:
+                soft_a = a_ch.point(lambda v: int(v * 0.65))
+            else:
+                soft_a = a_ch.point(lambda v: int(v * 0.78))
+            clean_logo = Image.merge("RGBA", (r_ch, g_ch, b_ch, soft_a))
 
-            medallion = Image.new("RGBA", (logo_badge_size, logo_badge_size), (0, 0, 0, 0))
-            med_draw = ImageDraw.Draw(medallion)
-            med_draw.ellipse(
-                [0, 0, logo_badge_size - 1, logo_badge_size - 1],
-                fill=(255, 255, 255, 225),
-                outline=(22, 163, 74, 145),
-                width=2,
-            )
-
-            circ_logo = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
-            circ_logo.paste(resized_logo, (0, 0), mask)
-
-            r_ch, g_ch, b_ch, a_ch = circ_logo.split()
-            soft_a = a_ch.point(lambda v: int(v * 0.92))
-            circ_logo = Image.merge("RGBA", (r_ch, g_ch, b_ch, soft_a))
-
-            paste_x = (logo_badge_size - lw) // 2
-            paste_y = (logo_badge_size - lh) // 2
-            medallion.paste(circ_logo, (paste_x, paste_y), circ_logo)
-
-            badge_y = (h - logo_badge_size) // 2
-            img.paste(medallion, (8, badge_y), medallion)
-            text_x = 8 + logo_badge_size + 10
+            px = (w - lw) // 2
+            py = (h - lh) // 2
+            img.paste(clean_logo, (px, py), clean_logo)
 
             raw_logo.close()
             resized_logo.close()
-            circ_logo.close()
-            medallion.close()
+            clean_logo.close()
         except Exception:
             pass
 
-    render_mixed_text_line(
-        draw,
-        text_x,
-        13,
-        BRAND_NAME_EN,
-        bn_font,
-        en_font,
-        fill=(15, 23, 42, 215),
-        stroke_width=1,
-        stroke_fill=(255, 255, 255, 165),
-    )
     img.save(out_path, "PNG")
 
 
@@ -1304,13 +1253,13 @@ def create_hook_banner_clip(
             [card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift],
             radius=34,
             fill=(255, 255, 255, 252),
-            outline=(220, 38, 38, int(180 + 70 * pulse)),
+            outline=(*accent_primary, int(180 + 70 * pulse)),
             width=3,
         )
         draw.rounded_rectangle(
             [card_x0 + 18, card_y0 + y_shift + 24, card_x0 + 32, card_y1 + y_shift - 24],
             radius=7,
-            fill=(220, 38, 38, 255),
+            fill=(*accent_primary, 255),
         )
 
         cur_y = card_y0 + y_shift + 42 + int((1.0 - e_title) * 16)
@@ -1334,11 +1283,30 @@ def create_hook_banner_clip(
             render_two_tone_text_line(draw, hook_row_x + 4, cur_y, hl, bn_h, en_h, base_fill=(30, 41, 59, 255))
             cur_y += 54
 
+        domain_tag_map = {
+            "land_law": "আইন, ভূমি ও বাস্তব নির্দেশনা • বিশেষ বিশ্লেষণ",
+            "health_family": "পরিবার, স্বাস্থ্য ও সুরক্ষা গাইড • করণীয়",
+            "travel_passport": "ভ্রমণ, পাসপোর্ট ও নিয়মাবলি • আপডেট",
+            "finance_govt": "অর্থ, নিয়ম ও গুরুত্বপূর্ণ তথ্য • বিশ্লেষণ",
+            "education_career": "শিক্ষা, ক্যারিয়ার ও প্রস্তুতি • গাইডলাইন",
+            "general_info": "সঠিক নিয়ম, তথ্য ও ব্যবহারিক করণীয়",
+        }
+        hook_domain = _detect_topic_domain(clean_title, clean_hook, "")
+        accent_map = {
+            "land_law": ((22, 163, 74), (74, 222, 128)),
+            "health_family": ((13, 148, 136), (45, 212, 191)),
+            "travel_passport": ((37, 99, 235), (96, 165, 250)),
+            "finance_govt": ((217, 119, 6), (251, 191, 36)),
+            "education_career": ((124, 58, 237), (192, 132, 252)),
+            "general_info": ((220, 38, 38), (74, 222, 128)),
+        }
+        accent_primary, accent_soft = accent_map.get(hook_domain, ((220, 38, 38), (74, 222, 128)))
+
         ticker_h = 46
         ty0 = VIDEO_HEIGHT - ticker_h - 14
         draw.rounded_rectangle([90, ty0, VIDEO_WIDTH - 90, ty0 + ticker_h], radius=12, fill=(15, 23, 42, 240))
-        t_label = f"{BRAND_NAME_EN} • সঠিক নিয়ম ও বাস্তব নির্দেশনা"
-        render_mixed_text_line(draw, 116, ty0 + 10, t_label, bn_ticker, en_ticker, fill=(74, 222, 128, 255))
+        t_label = domain_tag_map.get(hook_domain, "সঠিক নিয়ম, তথ্য ও ব্যবহারিক করণীয়")
+        render_mixed_text_line(draw, 116, ty0 + 10, t_label, bn_ticker, en_ticker, fill=(*accent_soft, 255))
 
         fp = os.path.join(hook_frames_dir, f"hook_{f_idx:04d}.png")
         frame.convert("RGB").save(fp, "PNG")
@@ -1407,7 +1375,7 @@ def create_thumbnail_motion_clip(
 
     probe_draw = ImageDraw.Draw(backdrop)
     lines = wrap_text_by_pixel(probe_draw, clean_title, bn_t, en_t, VIDEO_WIDTH - 280)[:3]
-    sub_line = f"{BRAND_NAME} • ব্যবহারিক গাইড ও করণীয়"
+    sub_line = "গুরুত্বপূর্ণ তথ্য, নিয়ম ও করণীয় গাইড"
 
     line_h = 86
     box_pad_y = 40
@@ -1443,12 +1411,7 @@ def create_thumbnail_motion_clip(
             draw.ellipse([76, 54, 76 + lw + 22, 54 + lh + 22], fill=(255, 255, 255, 252), outline=(226, 232, 240, 255), width=2)
             frame.paste(logo_img, (87, 65), logo_img)
 
-        pw_txt = measure_mixed_text_width(draw, BRAND_NAME_EN, bn_p, en_p)
-        pill_w, pill_h = max(310, pw_txt + 60), 50
-        px0 = VIDEO_WIDTH - pill_w - 72
-        py0 = 84
-        draw.rounded_rectangle([px0, py0, px0 + pill_w, py0 + pill_h], radius=25, fill=(15, 23, 42, 255))
-        render_mixed_text_line(draw, px0 + (pill_w - pw_txt) // 2, py0 + 10, BRAND_NAME_EN, bn_p, en_p, fill=(255, 255, 255, 255))
+        # Brand pill removed per clean visual rule
 
         frame = _draw_soft_drop_shadow(frame, 76, box_y0 + y_off, VIDEO_WIDTH - 76, box_y1 + y_off, radius=34, offset_y=14, shadow_alpha=44)
         draw = ImageDraw.Draw(frame)
@@ -1533,14 +1496,7 @@ def create_thumbnail_jpg(
         except Exception:
             pass
 
-    bn_p = find_font(BENGALI_FONT_PATHS, 25)
-    en_p = find_font(LATIN_FONT_PATHS, 25)
-    pw_txt = measure_mixed_text_width(draw, BRAND_NAME_EN, bn_p, en_p)
-    pill_w, pill_h = max(310, pw_txt + 60), 50
-    px0 = VIDEO_WIDTH - pill_w - 72
-    py0 = 86
-    draw.rounded_rectangle([px0, py0, px0 + pill_w, py0 + pill_h], radius=25, fill=(15, 23, 42, 255))
-    render_mixed_text_line(draw, px0 + (pill_w - pw_txt) // 2, py0 + 10, BRAND_NAME_EN, bn_p, en_p, fill=(255, 255, 255, 255))
+    # Brand pill removed from thumbnail per clean visual rule
 
     clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
     bn_t = find_font(BENGALI_FONT_PATHS, 64)
@@ -3186,7 +3142,7 @@ def build_final_long_video(
         words = cand.split()
         hook_line = " ".join(words[:10]) + ("..." if len(words) > 10 else "")
     else:
-        hook_line = f"সঠিক নিয়ম ও ধাপ না জানলে বড় ঝুঁকি বা ক্ষতি হতে পারে — {BRAND_NAME}"
+        hook_line = "সঠিক নিয়ম ও ধাপ না জানলে বড় ঝুঁকি বা ক্ষতি হতে পারে"
     hook_mp4 = os.path.join(work_dir, "hook_banner_16x9.mp4")
     create_hook_banner_clip(title, hook_line, seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
 
