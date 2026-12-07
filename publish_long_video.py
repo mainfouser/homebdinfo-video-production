@@ -143,7 +143,7 @@ def generate_long_video_seo(title, voiceover_text, yt_desc_sheet, fb_cap_sheet, 
             return {
                 "yt_title": re.sub(r"[<>]", "", str(data.get("yt_title") or default_meta["yt_title"])).strip()[:98],
                 "yt_description": re.sub(r"[<>]", "", str(data.get("yt_description") or default_meta["yt_description"])).strip()[:4900],
-                "yt_tags": [re.sub(r'[<>"']', "", str(t)).strip() for t in (data.get("yt_tags") or default_meta["yt_tags"]) if str(t).strip()][:15],
+                "yt_tags": [re.sub(r'[<>"\']', "", str(t)).strip() for t in (data.get("yt_tags") or default_meta["yt_tags"]) if str(t).strip()][:15],
                 "fb_caption": str(data.get("fb_caption") or default_meta["fb_caption"]).strip()[:2000],
             }
         except Exception as exc:
