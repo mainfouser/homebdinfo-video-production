@@ -252,7 +252,8 @@ def send_four_button_approval(
         caption_lines.append(f"🏷 <b>Release:</b> <a href='{tg_escape(release_url)}'>Open GitHub Release</a>")
     caption_lines.append("")
     caption_lines.append("▶️ ডাউনলোড ছাড়াই টেলিগ্রাম প্লেয়ারে ভিডিওটি প্লে করে দেখুন। প্রয়োজনে Edit Script চাপুন, অথবা নিচের অনুমোদন বাটন ব্যবহার করুন:")
-    caption = "\n".join(caption_lines)
+    caption = "
+".join(caption_lines)
 
     markup = {
         "inline_keyboard": [
@@ -415,28 +416,28 @@ META_HEADING_STANDALONE_RE = re.compile(
 SALAM_FIX_PATTERNS = [
     (
         re.compile(
-            r"\bআসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?\b",
+            r"আসসালামু\s*(?:ওয়া\s*)?আলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?|রাহমাতুল্লাহু)?",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"\bআসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
+            r"আসসালামুয়ালাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"\bআসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?\b",
+            r"আসসালামুআলাইকুম(?:ু|ওয়া\s*রাহমাতুল্লাহু(?:\s*ওয়া\s*বারাকাতুহু)?)?",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
     ),
     (
         re.compile(
-            r"\bআসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু\b",
+            r"আসসালামু\s*আলাইকুম\s+ও\s+রাহমাতুল্লাহু\s+ওয়া\s+বারাকাতুহু",
             flags=re.IGNORECASE,
         ),
         "আসসালামু আলাইকুম",
@@ -506,7 +507,7 @@ def strip_visual_stage_directions(text: str) -> str:
         if not s:
             continue
         if re.match(
-            r"^(?:দৃশ্য|সিন|ভিডিও\s*দৃশ্য|ক্যামেরা|শট|ভিজ্যুয়াল|গ্রাফিক|ব্যাকগ্রাউন্ড|scene|shot|visual|b-?roll|cut\s*to)\s*[:\-–—]?",
+            r"^(?:दृश्य|সিন|ভিডিও\s*দৃশ্য|ক্যামেরা|শট|ভিজ্যুয়াল|গ্রাফিক|ব্যাকগ্রাউন্ড|scene|shot|visual|b-?roll|cut\s*to)\s*[:\-–—]?",
             s,
             flags=re.IGNORECASE,
         ):
@@ -521,7 +522,8 @@ def strip_visual_stage_directions(text: str) -> str:
             s = after
         cleaned_lines.append(s)
 
-    normalized = normalize_salam_and_headings("\n".join(cleaned_lines))
+    normalized = normalize_salam_and_headings("
+".join(cleaned_lines))
     return normalized.strip()
 
 
@@ -545,12 +547,12 @@ def clean_voiceover_script(text: str) -> str:
         t,
     )
     t = re.sub(
-        r"\b(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)\b",
+        r"(?:[a-z0-9-]+\.)+(?:gov\.bd|com\.bd|org\.bd|edu\.bd|bd|com|org|net|info)",
         lambda m: _spell_domain_for_tts(m.group(0)),
         t,
         flags=re.IGNORECASE,
     )
-    t = re.sub(r"[🌀-🫿☀-➿\uFE0E\uFE0F\u200D*_~`#|\^=+<>/]", " ", t)
+    t = re.sub(r"[🌀-🫿☀-➿︎️‍*_~`#|\^=+<>/]", " ", t)
     t = re.sub(r"\s*[—–-]\s*", ", ", t)
     t = normalize_salam_and_headings(t)
     t = re.sub(r"\s+", " ", t).strip()
@@ -698,8 +700,9 @@ def _concat_wav_files_via_list(wav_files: List[str], out_wav: str, work_dir: str
     list_txt = os.path.join(work_dir, f"concat_list_{int(time.time()*1000)%100000}.txt")
     with open(list_txt, "w", encoding="utf-8") as lf:
         for nf in normalized_files:
-            abs_nf = os.path.abspath(nf).replace("\\", "/")
-            lf.write(f"file '{abs_nf}'\n")
+            abs_nf = os.path.abspath(nf).replace("\", "/")
+            lf.write(f"file '{abs_nf}'
+")
 
     subprocess.run(
         [
@@ -1108,7 +1111,6 @@ def create_minimal_watermark_png(out_path: str):
             resized_logo = raw_logo.resize((lw, lh), Image.Resampling.LANCZOS)
 
             r_ch, g_ch, b_ch, a_ch = resized_logo.split()
-            # If the source logo has no real transparency (all opaque white/box), keep subtle alpha
             if a_ch.getextrema()[0] >= 250:
                 soft_a = a_ch.point(lambda v: int(v * 0.65))
             else:
@@ -1244,6 +1246,25 @@ def create_hook_banner_clip(
         e_hook = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.32) / 0.45)))
         pulse = 0.5 + 0.5 * math.sin(2.0 * math.pi * t_sec * 1.4)
 
+        domain_tag_map = {
+            "land_law": "আইন, ভূমি ও বাস্তব নির্দেশনা • বিশেষ বিশ্লেষণ",
+            "health_family": "পরিবার, স্বাস্থ্য ও সুরক্ষা গাইড • করণীয়",
+            "travel_passport": "ভ্রমণ, পাসপোর্ট ও নিয়মাবলি • আপডেট",
+            "finance_govt": "অর্থ, নিয়ম ও গুরুত্বপূর্ণ তথ্য • বিশ্লেষণ",
+            "education_career": "শিক্ষা, ক্যারিয়ার ও প্রস্তুতি • গাইডলাইন",
+            "general_info": "সঠিক নিয়ম, তথ্য ও ব্যবহারিক করণীয়",
+        }
+        hook_domain = _detect_topic_domain(clean_title, clean_hook, "")
+        accent_map = {
+            "land_law": ((22, 163, 74), (74, 222, 128)),
+            "health_family": ((13, 148, 136), (45, 212, 191)),
+            "travel_passport": ((37, 99, 235), (96, 165, 250)),
+            "finance_govt": ((217, 119, 6), (251, 191, 36)),
+            "education_career": ((124, 58, 237), (192, 132, 252)),
+            "general_info": ((220, 38, 38), (74, 222, 128)),
+        }
+        accent_primary, accent_soft = accent_map.get(hook_domain, ((220, 38, 38), (74, 222, 128)))
+
         frame = backdrop.copy()
         y_shift = int((1.0 - e_card) * 28)
         frame = _draw_soft_drop_shadow(frame, card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift, radius=34, offset_y=14, shadow_alpha=54)
@@ -1282,25 +1303,6 @@ def create_hook_banner_clip(
             _draw_green_checkmark(draw, hook_row_x - 32, cur_y + 23, size=19)
             render_two_tone_text_line(draw, hook_row_x + 4, cur_y, hl, bn_h, en_h, base_fill=(30, 41, 59, 255))
             cur_y += 54
-
-        domain_tag_map = {
-            "land_law": "আইন, ভূমি ও বাস্তব নির্দেশনা • বিশেষ বিশ্লেষণ",
-            "health_family": "পরিবার, স্বাস্থ্য ও সুরক্ষা গাইড • করণীয়",
-            "travel_passport": "ভ্রমণ, পাসপোর্ট ও নিয়মাবলি • আপডেট",
-            "finance_govt": "অর্থ, নিয়ম ও গুরুত্বপূর্ণ তথ্য • বিশ্লেষণ",
-            "education_career": "শিক্ষা, ক্যারিয়ার ও প্রস্তুতি • গাইডলাইন",
-            "general_info": "সঠিক নিয়ম, তথ্য ও ব্যবহারিক করণীয়",
-        }
-        hook_domain = _detect_topic_domain(clean_title, clean_hook, "")
-        accent_map = {
-            "land_law": ((22, 163, 74), (74, 222, 128)),
-            "health_family": ((13, 148, 136), (45, 212, 191)),
-            "travel_passport": ((37, 99, 235), (96, 165, 250)),
-            "finance_govt": ((217, 119, 6), (251, 191, 36)),
-            "education_career": ((124, 58, 237), (192, 132, 252)),
-            "general_info": ((220, 38, 38), (74, 222, 128)),
-        }
-        accent_primary, accent_soft = accent_map.get(hook_domain, ((220, 38, 38), (74, 222, 128)))
 
         ticker_h = 46
         ty0 = VIDEO_HEIGHT - ticker_h - 14
@@ -1368,8 +1370,6 @@ def create_thumbnail_motion_clip(
     clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
     bn_t = find_font(BENGALI_FONT_PATHS, 62)
     en_t = find_font(LATIN_FONT_PATHS, 56)
-    bn_p = find_font(BENGALI_FONT_PATHS, 25)
-    en_p = find_font(LATIN_FONT_PATHS, 25)
     bn_sub = find_font(BENGALI_FONT_PATHS, 30)
     en_sub = find_font(LATIN_FONT_PATHS, 28)
 
@@ -1410,8 +1410,6 @@ def create_thumbnail_motion_clip(
             draw = ImageDraw.Draw(frame)
             draw.ellipse([76, 54, 76 + lw + 22, 54 + lh + 22], fill=(255, 255, 255, 252), outline=(226, 232, 240, 255), width=2)
             frame.paste(logo_img, (87, 65), logo_img)
-
-        # Brand pill removed per clean visual rule
 
         frame = _draw_soft_drop_shadow(frame, 76, box_y0 + y_off, VIDEO_WIDTH - 76, box_y1 + y_off, radius=34, offset_y=14, shadow_alpha=44)
         draw = ImageDraw.Draw(frame)
@@ -1495,8 +1493,6 @@ def create_thumbnail_jpg(
             canvas.paste(logo, (88, 68), logo)
         except Exception:
             pass
-
-    # Brand pill removed from thumbnail per clean visual rule
 
     clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
     bn_t = find_font(BENGALI_FONT_PATHS, 64)
@@ -1836,8 +1832,9 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
 
 def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: str = "") -> Optional[Dict]:
     feed_url = "https://www.homebdinfo.com/feeds/posts/default?alt=json"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
     try:
-        resp = requests.get(feed_url, timeout=20)
+        resp = requests.get(feed_url, headers=headers, timeout=20)
         resp.raise_for_status()
         data = resp.json()
         entries = data.get("feed", {}).get("entry", []) or []
@@ -1846,7 +1843,7 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
 
         query_terms = set()
         for src in (title, keywords, script[:400]):
-            for tok in re.findall(r"[\u0980-\u09FF]{2,}|[A-Za-z0-9]{3,}", str(src or "").lower()):
+            for tok in re.findall(r"[ঀ-৿]{2,}|[A-Za-z0-9]{3,}", str(src or "").lower()):
                 if tok not in {"homebdinfo", "www", "com", "https", "http", "ভিডিও", "গাইড", "নিয়ম"}:
                     query_terms.add(tok)
 
@@ -2122,7 +2119,7 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
     for cl in clauses:
         if _is_intro_or_salam_only(cl):
             continue
-        norm_key = re.sub(r"[^\w\u0980-\u09FF]+", "", cl.lower())
+        norm_key = re.sub(r"[^\wঀ-৿]+", "", cl.lower())
         if not norm_key or norm_key in seen_norm:
             continue
         seen_norm.add(norm_key)
@@ -2229,7 +2226,7 @@ def create_dynamic_topic_graphic_clip(
             sp = _shorten_card_point(p, max_words=11)
             if _is_intro_or_salam_only(sp):
                 continue
-            pkey = re.sub(r"[^\w\u0980-\u09FF]+", "", sp.lower())
+            pkey = re.sub(r"[^\wঀ-৿]+", "", sp.lower())
             if not pkey or pkey in seen_pt:
                 continue
             seen_pt.add(pkey)
@@ -2451,7 +2448,7 @@ def create_dynamic_topic_graphic_clip(
 
 def _detect_topic_domain(title: str, script: str, keywords: str) -> str:
     txt = f"{title} {script[:1200]} {keywords}".lower()
-    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
+    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফউজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
         return "land_law"
     if any(k in txt for k in ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]):
         return "health_family"
@@ -2906,7 +2903,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 # 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY (ZERO BLACK SCREEN)
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
-    abs_p = os.path.abspath(path_str).replace("\\", "/")
+    abs_p = os.path.abspath(path_str).replace("\", "/")
     return abs_p.replace("'", "'" + chr(92) + "''")
 
 
@@ -3091,7 +3088,8 @@ def _build_base_visual_layer(
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as cf:
         for cpath in timeline_clips:
-            cf.write(f"file '{_escape_concat_path(cpath)}'\n")
+            cf.write(f"file '{_escape_concat_path(cpath)}'
+")
 
     subprocess.run(
         [
@@ -3353,8 +3351,10 @@ def process_scheduled_publishes(spreadsheet, now_dt: datetime):
                     if notes_idx < len(headers):
                         ws.update_cell(r_i + 1, notes_idx + 1, f"{platform_label} scheduled slot reached & marked published.")
                     send_telegram_message(
-                        f"⏰ <b>{tg_escape(platform_label)} Scheduled Publish Triggered</b>\n"
-                        f"• <b>Topic ID:</b> <code>{tg_escape(row[0])}</code>\n"
+                        f"⏰ <b>{tg_escape(platform_label)} Scheduled Publish Triggered</b>
+"
+                        f"• <b>Topic ID:</b> <code>{tg_escape(row[0])}</code>
+"
                         f"• <b>Title:</b> {tg_escape(row[1] if len(row) > 1 else '')}"
                     )
 
