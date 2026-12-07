@@ -153,6 +153,7 @@ def generate_long_video_seo(title, voiceover_text, yt_desc_sheet, fb_cap_sheet, 
 
 
 def download_file(url, out_path):
+    print(f"Downloading video from: {url}")
     with requests.get(url, stream=True, timeout=180) as r:
         r.raise_for_status()
         with open(out_path, "wb") as f:
@@ -237,6 +238,7 @@ def is_due(sched_str):
 
 
 def main():
+    print(f"Starting publish_long_video.py | TARGET_TOPIC_ID='{TARGET_TOPIC_ID or 'ALL'}'")
     check_fb_token_expiry()
 
     ss = get_spreadsheet()
@@ -259,6 +261,7 @@ def main():
     yt_row_by_tid = {str(r[0]).strip().upper(): idx + 2 for idx, r in enumerate(yt_rows[1:]) if r and str(r[0]).strip()}
     fb_row_by_tid = {str(r[0]).strip().upper(): idx + 2 for idx, r in enumerate(fb_rows[1:]) if r and str(r[0]).strip()}
 
+    matched_any = False
     for idx in range(1, len(prod_rows)):
         row = prod_rows[idx]
         tid = get_col_val(row, pmap, "Topic ID")
@@ -278,7 +281,15 @@ def main():
             (p_status == "SCHEDULED" or a_status == "SCHEDULED") and is_due(sched_time)
         )
         if not should_run or not video_url.startswith("http"):
+            print(
+                f"Skip Topic ID={tid}: should_run={should_run} "
+                f"(Production Status='{p_status}', Approval Status='{a_status}', Updated Date='{sched_time}'), "
+                f"valid_video_url={bool(video_url and video_url.startswith('http'))} ('{video_url}')"
+            )
             continue
+
+        matched_any = True
+        print(f"Processing Topic ID={tid} | Title='{title}'")
 
         s_row = script_by_tid.get(tid.upper(), [])
         vo_text = get_col_val(s_row, smap, "Voiceover Script") if s_row else ""
@@ -308,7 +319,9 @@ def main():
 
             if existing_yt_status == "PUBLISHED" and existing_yt_url:
                 yt_url = existing_yt_url
+                print(f"YouTube already published for {tid}: {yt_url}")
             else:
+                print(f"Uploading to YouTube for {tid}...")
                 _, yt_url = upload_to_youtube_long(tmp_mp4, seo_meta)
                 if tid.upper() in yt_row_by_tid:
                     update_cells(yt_ws, yt_row_by_tid[tid.upper()], yt_map, {
@@ -319,7 +332,9 @@ def main():
 
             if existing_fb_status == "PUBLISHED" and existing_fb_url:
                 fb_url = existing_fb_url
+                print(f"Facebook already published for {tid}: {fb_url}")
             else:
+                print(f"Uploading to Facebook for {tid}...")
                 _, fb_url = upload_to_facebook_video(tmp_mp4, seo_meta["yt_title"], seo_meta["fb_caption"])
                 if tid.upper() in fb_row_by_tid:
                     update_cells(fb_ws, fb_row_by_tid[tid.upper()], fb_map, {
@@ -343,10 +358,17 @@ def main():
                 f"• <b>YouTube:</b> {yt_url}\n"
                 f"• <b>Facebook:</b> {fb_url}",
             )
+            print(f"Successfully published Topic ID={tid}")
             return
         finally:
             if os.path.exists(tmp_mp4):
                 os.remove(tmp_mp4)
+
+    if not matched_any:
+        print(
+            f"কোনো পাবলিশযোগ্য ভিডিও পাওয়া যায়নি (TARGET_TOPIC_ID='{TARGET_TOPIC_ID or 'ALL'}')। "
+            f"Video Production শিটে স্ট্যাটাস APPROVED/SCHEDULED এবং Video URL ঠিক আছে কি না যাচাই করুন।"
+        )
 
 
 if __name__ == "__main__":
