@@ -1128,8 +1128,8 @@ def create_minimal_watermark_png(out_path: str):
 
 
 def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
-    canvas_w = 1760
-    canvas_h = 176
+    """Render clean, broadcast-style Bengali captions for 16:9 long-form video."""
+    canvas_w, canvas_h = 1760, 176
     img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
@@ -1138,45 +1138,57 @@ def create_clean_subtitle_png(text: str, is_hook: bool, out_path: str):
         img.save(out_path, "PNG")
         return
 
-    font_size = 40 if is_hook else 37
-    if len(clean_sub) > 54:
-        font_size = 33
+    font_size = 35 if is_hook else 33
+    if len(clean_sub) > 68:
+        font_size = 29
 
     bn_font = find_font(BENGALI_FONT_PATHS, font_size)
     en_font = find_font(LATIN_FONT_PATHS, font_size - 1)
-    lines = wrap_text_by_pixel(draw, clean_sub, bn_font, en_font, 1580)[:2]
+    lines = wrap_text_by_pixel(draw, clean_sub, bn_font, en_font, 1510)[:2]
 
-    line_h = font_size + 14
+    line_h = font_size + 13
     total_h = len(lines) * line_h
     start_y = (canvas_h - total_h) // 2
-    max_line_w = max((measure_mixed_text_width(draw, ln, bn_font, en_font) for ln in lines), default=480)
-    pad_x, pad_y = 42, 14
+    max_line_w = max(
+        (measure_mixed_text_width(draw, ln, bn_font, en_font) for ln in lines),
+        default=480,
+    )
+    pad_x, pad_y = 34, 13
 
-    box_x0 = max(24, (canvas_w - max_line_w) // 2 - pad_x)
-    box_x1 = min(canvas_w - 24, (canvas_w + max_line_w) // 2 + pad_x)
-    box_y0 = max(6, start_y - pad_y)
-    box_y1 = min(canvas_h - 6, start_y + total_h + pad_y - 2)
+    box_x0 = max(26, (canvas_w - max_line_w) // 2 - pad_x)
+    box_x1 = min(canvas_w - 26, (canvas_w + max_line_w) // 2 + pad_x)
+    box_y0 = max(8, start_y - pad_y)
+    box_y1 = min(canvas_h - 8, start_y + total_h + pad_y - 2)
 
-    border_col = (74, 222, 128, 220) if is_hook else (255, 255, 255, 70)
+    draw.rounded_rectangle(
+        [box_x0 + 3, box_y0 + 5, box_x1 + 3, box_y1 + 5],
+        radius=18,
+        fill=(0, 0, 0, 75),
+    )
     draw.rounded_rectangle(
         [box_x0, box_y0, box_x1, box_y1],
-        radius=24,
-        fill=(15, 23, 42, 228),
-        outline=border_col,
-        width=2,
+        radius=18,
+        fill=(8, 15, 28, 218),
+        outline=(255, 255, 255, 48),
+        width=1,
+    )
+    accent_y0 = box_y0 + 13
+    accent_y1 = max(accent_y0 + 8, box_y1 - 13)
+    draw.rounded_rectangle(
+        [box_x0 + 8, accent_y0, box_x0 + 13, accent_y1],
+        radius=3,
+        fill=(34, 197, 94, 235),
     )
 
     for i, ln in enumerate(lines):
         lw = measure_mixed_text_width(draw, ln, bn_font, en_font)
-        lx = (canvas_w - lw) // 2
+        lx = (canvas_w - lw) // 2 + 3
         ly = start_y + i * line_h
-        render_two_tone_text_line(
+        render_mixed_text_line(
             draw, lx, ly, ln, bn_font, en_font,
-            base_fill=(255, 255, 255, 255),
-            stroke_width=1,
-            stroke_fill=(15, 23, 42, 220),
+            fill=(255, 255, 255, 255),
+            stroke_width=0,
         )
-
     img.save(out_path, "PNG")
 
 
@@ -1888,17 +1900,10 @@ def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: st
                 best_score = score
                 best_entry = {"title": e_title, "url": e_url, "score": score}
 
-        if best_entry and best_entry["score"] > 0:
+        # Only use a clearly related article. Never insert an arbitrary first-feed post.
+        if best_entry and best_entry["score"] >= 5:
             return best_entry
-        elif entries:
-            e_title = str(entries[0].get("title", {}).get("$t", "") or "").strip()
-            e_url = ""
-            for lnk in entries[0].get("link", []) or []:
-                if lnk.get("rel") == "alternate" and lnk.get("href"):
-                    e_url = str(lnk.get("href")).strip()
-                    break
-            if e_url:
-                return {"title": e_title, "url": e_url, "score": 1}
+        print("ℹ️ No sufficiently relevant HomeBDinfo article; using stock/motion visuals instead.")
     except Exception as exc:
         print(f"Warning: HomeBDinfo feed lookup error: {exc}")
     return None
@@ -1985,6 +1990,43 @@ def _wrap_page_in_modern_browser_frame(
     canvas.close()
 
 
+def _is_cloudflare_or_bot_verification(page) -> bool:
+    """Detect challenge/interstitial pages; do not attempt to bypass them."""
+    try:
+        title = str(page.title() or "").lower()
+    except Exception:
+        title = ""
+    try:
+        body_text = str(page.locator("body").inner_text(timeout=4000) or "").lower()
+    except Exception:
+        body_text = ""
+    try:
+        current_url = str(page.url or "").lower()
+    except Exception:
+        current_url = ""
+
+    markers = (
+        "just a moment", "checking your browser", "verify you are human",
+        "verify you are a human", "performing security verification",
+        "enable javascript and cookies to continue", "cf-chl-",
+        "challenge-platform", "cloudflare ray id",
+    )
+    combined = " ".join((title, body_text[:12000], current_url))
+    marker_hits = sum(1 for marker in markers if marker in combined)
+    challenge_elements = False
+    try:
+        challenge_elements = page.locator(
+            "#cf-challenge-running, #challenge-running, "
+            "iframe[src*='challenges.cloudflare.com'], "
+            "[class*='cf-turnstile'], [id*='cf-challenge']"
+        ).count() > 0
+    except Exception:
+        pass
+    return challenge_elements or marker_hits >= 2 or (
+        marker_hits >= 1 and ("cloudflare" in current_url or "cdn-cgi" in current_url)
+    )
+
+
 def capture_homebdinfo_adfree_screenshot_clip(
     title: str,
     keywords: str,
@@ -2064,18 +2106,60 @@ def capture_homebdinfo_adfree_screenshot_clip(
     }
     """
 
+    browser = None
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
-            context = browser.new_context(viewport={"width": 1440, "height": 960}, ignore_https_errors=True)
+            browser = p.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+            )
+            context = browser.new_context(
+                viewport={"width": 1440, "height": 960},
+                ignore_https_errors=True,
+                locale="bn-BD",
+                timezone_id="Asia/Dhaka",
+                device_scale_factor=1,
+            )
             page = context.new_page()
             page.set_default_timeout(25000)
-            page.goto(target_url, wait_until="domcontentloaded")
-            page.wait_for_timeout(1500)
+            response = page.goto(target_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(1800)
+
+            if response is not None and response.status >= 400:
+                print(f"ℹ️ Article screenshot skipped: HTTP {response.status}.")
+                browser.close()
+                browser = None
+                return None
+            if _is_cloudflare_or_bot_verification(page):
+                print("⚠️ Cloudflare/bot verification detected. Screenshot skipped; fallback visuals will be used.")
+                browser.close()
+                browser = None
+                return None
+
+            try:
+                page.locator("article, .post-body, .post-body-container, main").first.wait_for(
+                    state="visible", timeout=7000
+                )
+            except Exception:
+                pass
+            if _is_cloudflare_or_bot_verification(page):
+                print("⚠️ Verification/interstitial appeared during page load. Screenshot skipped.")
+                browser.close()
+                browser = None
+                return None
+
             page.evaluate(cleanup_js)
-            page.wait_for_timeout(500)
-            page.screenshot(path=raw_png, full_page=True)
+            page.wait_for_timeout(350)
+            page.screenshot(path=raw_png, full_page=True, animations="disabled")
+            if _is_cloudflare_or_bot_verification(page):
+                if os.path.exists(raw_png):
+                    os.remove(raw_png)
+                print("⚠️ Verification page detected after render. Screenshot discarded.")
+                browser.close()
+                browser = None
+                return None
             browser.close()
+            browser = None
 
         if not os.path.exists(raw_png) or os.path.getsize(raw_png) < 1024:
             return None
@@ -2096,7 +2180,12 @@ def capture_homebdinfo_adfree_screenshot_clip(
             return out_clip
     except Exception as exc:
         print(f"Warning: HomeBDinfo live screenshot failed: {exc}")
-        for tmp_p in (raw_png, framed_png):
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        for tmp_p in (raw_png, framed_png, out_clip):
             if os.path.exists(tmp_p):
                 try:
                     os.remove(tmp_p)
@@ -3257,10 +3346,10 @@ def build_final_long_video(
             "ffmpeg", "-y", "-threads", "2", *final_inputs,
             "-filter_complex", ";".join(f_parts),
             "-map", "[v_final]", "-map", "[a_final]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
-            "-b:v", "3800k", "-maxrate", "4500k", "-bufsize", "7600k",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+            "-b:v", "5000k", "-maxrate", "6500k", "-bufsize", "10000k",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-            "-c:a", "aac", "-b:a", "128k", "-r", str(FPS),
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-r", str(FPS),
             "-t", f"{total_duration:.2f}", output_mp4,
         ],
         check=True,
