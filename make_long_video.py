@@ -499,7 +499,13 @@ def _spell_domain_for_tts(domain_str: str) -> str:
 
 def strip_visual_stage_directions(text: str) -> str:
     t = str(text or "").strip()
-    t = re.sub(r"\[[^\]]*\]|\([^\)]*\)|\{[^\}]*\}", " ", t)
+    # Keep spoken explanations in parentheses (for example, এনআইডি (জাতীয় পরিচয়পত্র)).
+    # Remove square/curly production notes and a small set of explicit performance cues only.
+    t = re.sub(r"\[[^\]]*\]|\{[^\}]*\}", " ", t)
+    t = re.sub(
+        r"\((?:বিরতি|দীর্ঘ বিরতি|হাসি|হেসে|কণ্ঠস্বর নিচু|কণ্ঠস্বর উঁচু|পজ)\)",
+        " ", t, flags=re.IGNORECASE,
+    )
     cleaned_lines = []
     for ln in t.splitlines():
         s = ln.strip()
@@ -539,6 +545,26 @@ def clean_voiceover_script(text: str) -> str:
     t = re.sub(r"https?://(?:www\.)?homebdinfo\.com\S*", BRAND_NAME, t, flags=re.IGNORECASE)
     t = re.sub(r"(?:www\.)?homebdinfo\.com", BRAND_NAME, t, flags=re.IGNORECASE)
 
+    # Spell common service acronyms in Bengali so the bn-BD voice does not guess them.
+    # Longer forms are handled first to avoid partial replacements.
+    spoken_terms = {
+        r"\be\s*[-–]?\s*TIN\b": "ই টিন",
+        r"\bDBID\b": "ডি বি আই ডি",
+        r"\bNID\b": "এন আই ডি",
+        r"\bOTP\b": "ও টি পি",
+        r"\bSMS\b": "এস এম এস",
+        r"\bPDF\b": "পি ডি এফ",
+        r"\bURL\b": "ইউ আর এল",
+        r"\bBRTA\b": "বি আর টি এ",
+        r"\bBRTC\b": "বি আর টি সি",
+        r"\bNBR\b": "এন বি আর",
+        r"\bG2P\b": "জি টু পি",
+        r"\bG2C\b": "জি টু সি",
+        r"\bG2B\b": "জি টু বি",
+    }
+    for pattern, spoken in spoken_terms.items():
+        t = re.sub(pattern, spoken, t, flags=re.IGNORECASE)
+
     t = re.sub(
         r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]+",
         lambda m: _spell_domain_for_tts(re.sub(r"^https?://", "", m.group(0)).split("/")[0]),
@@ -565,7 +591,7 @@ def split_clauses_for_tts(script: str) -> List[Dict]:
     clauses = []
     total_s = len(raw_sentences)
     for s_idx, sent in enumerate(raw_sentences):
-        if len(sent) > 135:
+        if len(sent) > 210:
             sub_parts = [sp.strip() for sp in re.split(r"(?<=[,;:])\s+", sent) if sp.strip()]
         else:
             sub_parts = [sent]
@@ -577,7 +603,7 @@ def split_clauses_for_tts(script: str) -> List[Dict]:
         for sp in sub_parts:
             if not merged:
                 merged.append(sp)
-            elif len(merged[-1]) + len(sp) + 1 <= 145 and (len(sp) < 36 or len(merged[-1]) < 36):
+            elif len(merged[-1]) + len(sp) + 1 <= 210 and (len(sp) < 52 or len(merged[-1]) < 52):
                 merged[-1] = f"{merged[-1]} {sp}".strip()
             else:
                 merged.append(sp)
@@ -634,8 +660,21 @@ def get_natural_human_prosody(clause_info: Dict) -> Tuple[str, str, float]:
 
 
 async def _synthesize_phrase(text: str, out_path: str, rate: str, pitch: str, voice: str = VOICE_NAME):
-    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
-    await comm.save(out_path)
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+            comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+            await comm.save(out_path)
+            if os.path.exists(out_path) and os.path.getsize(out_path) > 100:
+                return
+            raise RuntimeError("TTS returned an empty or incomplete audio segment")
+        except Exception as exc:
+            last_error = exc
+            if attempt < 3:
+                await asyncio.sleep(1.5 * attempt)
+    raise RuntimeError(f"TTS failed after 3 attempts: {last_error}")
 
 
 def split_kinetic_chunks(sentence: str, max_chars: int = 54) -> List[str]:
@@ -752,7 +791,7 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
                 _ensure_valid_pcm_wav(raw_wav, wav_seg, min_dur=0.20)
                 tts_ok = os.path.exists(wav_seg) and os.path.getsize(wav_seg) > 44
         except Exception as exc:
-            print(f"Warning: TTS segment {idx} fallback to silence: {exc}")
+            print(f"ERROR: TTS segment {idx} could not be generated: {exc}")
 
         for tmp_f in (raw_mp3, raw_wav):
             if os.path.exists(tmp_f):
@@ -762,7 +801,11 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
                     pass
 
         if not tts_ok:
-            _ensure_valid_pcm_wav("", wav_seg, min_dur=0.80)
+            excerpt = clause_text[:100].replace("\n", " ")
+            raise RuntimeError(
+                f"Voiceover generation stopped: speech segment {idx + 1}/{len(clauses)} is missing. "
+                f"No silent substitute was inserted. Text: {excerpt}"
+            )
 
         probe = subprocess.run(
             [
@@ -832,7 +875,7 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
                 "equalizer=f=180:t=q:w=1.2:g=1.4,"
                 "equalizer=f=3200:t=q:w=1.5:g=1.1,"
                 "acompressor=threshold=-18dB:ratio=2.0:attack=10:release=140,"
-                "loudnorm=I=-15.5:TP=-1.5:LRA=11"
+                "loudnorm=I=-16:TP=-1.5:LRA=9"
             ),
             "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", final_voice_wav,
         ],
@@ -3630,15 +3673,16 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.35, BGM_VOICE_VOLUME * 2.2) if using_external_bgm else 1.15
-        outro_vol = max(0.45, BGM_OUTRO_VOLUME * 2.2) if using_external_bgm else 1.30
+        # Keep the music clearly below narration; sidechain compression ducks it further on speech.
+        body_vol = min(0.22, max(0.10, BGM_VOICE_VOLUME * 0.55)) if using_external_bgm else 0.18
+        outro_vol = min(0.42, max(0.24, BGM_OUTRO_VOLUME * 0.75)) if using_external_bgm else 0.38
         f_parts.extend([
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=3000,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f},asplit=2[v_voice_mix][v_voice_sc]",
             f"[bgm_body][v_voice_sc]sidechaincompress=threshold=0.025:ratio=8:attack=18:release=320[bgm_body_ducked]",
             f"[bgm_body_ducked][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
-            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.78':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
+            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.45':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
