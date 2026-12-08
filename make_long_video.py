@@ -1198,18 +1198,192 @@ def _smooth_ease_out(x: float) -> float:
 
 
 def _detect_topic_domain(title: str, script: str, keywords: str) -> str:
-    txt = f"{title} {script[:1200]} {keywords}".lower()
-    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
-        return "land_law"
-    if any(k in txt for k in ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]):
-        return "health_family"
-    if any(k in txt for k in ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী"]):
-        return "travel_passport"
-    if any(k in txt for k in ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়"]):
-        return "finance_govt"
-    if any(k in txt for k in ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি"]):
-        return "education_career"
+    txt = f"{title} {script[:1800]} {keywords}".lower()
+
+    # More specific domains first so broad words such as "office" do not
+    # accidentally classify unrelated videos.
+    groups = [
+        ("land_law", ["জমি", "ভূমি", "খতিয়ান", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "দখল", "জরিপ", "মৌজা", "দাগ নম্বর", "মামলা", "আদালত", "আইনজীবী", "আইনি", "দেওয়ানি", "ফৌজদারি", "court", "lawyer", "property deed", "land survey"]),
+        ("travel_passport", ["ভ্রমণ", "ট্রাভেল", "পর্যটন", "ট্যুর", "পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ফ্লাইট", "হোটেল", "ট্রেন", "বাসযাত্রা", "travel", "tourism", "airport", "passport", "visa"]),
+        ("health_family", ["স্বাস্থ্য", "চিকিৎসা", "হাসপাতাল", "ডাক্তার", "রোগ", "ওষুধ", "শিশু", "বাচ্চা", "পরিবার", "health", "doctor", "hospital", "medicine"]),
+        ("agriculture", ["কৃষি", "কৃষক", "ফসল", "ধান", "সবজি", "গরু", "খামার", "মৎস্য", "মাছচাষ", "সার", "বীজ", "agriculture", "farmer", "farming", "crop"]),
+        ("business", ["ব্যবসা", "উদ্যোক্তা", "ই-কমার্স", "ইকমার্স", "দোকান", "ট্রেড লাইসেন্স", "কোম্পানি", "ব্যবসা নিবন্ধন", "business", "entrepreneur", "ecommerce", "trade license"]),
+        ("finance_govt", ["ট্যাক্স", "আয়কর", "আয়কর", "রিটার্ন", "ভ্যাট", "ব্যাংক", "ঋণ", "সঞ্চয়", "বীমা", "বিমা", "টাকা", "finance", "bank", "tax", "loan"]),
+        ("government_services", ["সরকারি সেবা", "নাগরিক সেবা", "জন্ম নিবন্ধন", "এনআইডি", "জাতীয় পরিচয়", "জাতীয় পরিচয়", "স্মার্ট কার্ড", "অনলাইন আবেদন", "ই-সেবা", "সেবা", "আবেদন", "ফরম", "নিবন্ধন", "লাইসেন্স", "সরকারি", "government", "public service", "online application"]),
+        ("technology", ["প্রযুক্তি", "মোবাইল", "স্মার্টফোন", "কম্পিউটার", "অ্যাপ", "সফটওয়্যার", "ইন্টারনেট", "ফেসবুক", "গুগল", "technology", "smartphone", "software", "internet", "app"]),
+        ("lifestyle", ["লাইফস্টাইল", "জীবনযাপন", "রেসিপি", "রান্না", "খাবার", "পুষ্টি", "ঘর", "বাড়ি", "বাড়ি", "পরিচ্ছন্নতা", "ফ্যাশন", "lifestyle", "recipe", "cooking", "food", "home"]),
+        ("education_career", ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "বিশ্ববিদ্যালয়", "চাকরি", "ক্যারিয়ার", "ক্যারিয়ার", "education", "exam", "student", "career"]),
+        ("islam", ["ইসলাম", "ইসলামিক", "নামাজ", "সালাত", "রোজা", "যাকাত", "ফরজ", "ফারায়েজ", "ফারায়েজ", "কোরআন", "হাদিস", "islam", "quran", "hadith"]),
+    ]
+    for domain, terms in groups:
+        if any(term in txt for term in terms):
+            return domain
     return "general_info"
+
+
+def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]:
+    domain = _detect_topic_domain(title, script, keywords)
+    query_map = {
+        "land_law": [
+            "land surveyor measuring rural property boundary",
+            "cadastral land map close up",
+            "property deed and legal documents on desk",
+            "land registration office paperwork",
+            "lawyer consultation reviewing property documents",
+            "court building exterior Bangladesh",
+            "survey equipment measuring plot of land",
+            "rural land boundary dispute farmland",
+        ],
+        "travel_passport": [
+            "airport departure terminal travelers",
+            "passport visa documents close up",
+            "airplane takeoff travel",
+            "tourist scenic destination Bangladesh",
+            "hotel check in reception",
+            "train journey landscape Bangladesh",
+            "travel planning map luggage",
+        ],
+        "government_services": [
+            "citizen service center government office Bangladesh",
+            "person filling official application form",
+            "national identity card document close up",
+            "birth registration certificate paperwork",
+            "government service desk computer operator",
+            "person using laptop online government portal",
+            "official document verification desk",
+        ],
+        "health_family": [
+            "doctor consultation patient clinic",
+            "family health care at home",
+            "healthy meal preparation kitchen",
+            "pharmacist medicine information counter",
+            "parent caring for child at home",
+            "medical professional explaining report",
+        ],
+        "agriculture": [
+            "Bangladesh farmer working in green paddy field",
+            "rice crop field close up",
+            "agricultural officer inspecting crops",
+            "vegetable farming rural Bangladesh",
+            "dairy farm cattle feeding",
+            "farmer checking crop leaves",
+            "irrigation water in farmland",
+        ],
+        "business": [
+            "small business owner managing shop",
+            "entrepreneur working on ecommerce laptop",
+            "small business packaging online orders",
+            "trade license paperwork office",
+            "customer service retail shop",
+            "business owner using digital payment",
+        ],
+        "finance_govt": [
+            "person reviewing tax documents calculator",
+            "bank customer service counter",
+            "financial paperwork calculator desk",
+            "person using mobile banking smartphone",
+            "accountant reviewing financial statements",
+            "small business bookkeeping ledger",
+        ],
+        "technology": [
+            "person using smartphone mobile application close up",
+            "computer software user interface workspace",
+            "digital technology network laptop",
+            "person setting up smartphone",
+            "cybersecurity professional computer screen",
+            "technology support desk",
+        ],
+        "lifestyle": [
+            "home cooking fresh ingredients kitchen",
+            "family preparing meal together",
+            "home organization daily routine",
+            "healthy food preparation close up",
+            "home gardening plants balcony",
+            "traditional Bangladeshi food preparation",
+        ],
+        "education_career": [
+            "student studying at desk notebook",
+            "classroom teacher explaining lesson",
+            "career interview professional office",
+            "university campus students walking",
+            "exam preparation books desk",
+        ],
+        "islam": [
+            "mosque architecture peaceful exterior",
+            "person reading religious book respectfully",
+            "Islamic geometric architecture detail",
+            "prayer hall interior wide shot",
+            "Ramadan lantern dates table",
+        ],
+        "general_info": [
+            "Bangladesh city daily life documentary",
+            "person researching documents at desk",
+            "public information service office",
+            "community people everyday life",
+            "modern office work close up",
+        ],
+    }
+
+    ordered = list(query_map.get(domain, query_map["general_info"]))
+
+    # Prioritize footage for the actual subtopics named in this particular script.
+    # These mappings are intentionally conservative: they describe supporting
+    # visuals, not claims or facts to be inserted into the narration.
+    script_text = f"{title} {script}".lower()
+    focus_queries = {
+        "land_law": [
+            (("বেদখল", "দখল", "সীমানা", "জবরদখল"), ["surveyor inspecting rural land boundary", "property boundary markers farmland"]),
+            (("দলিল", "রেজিস্ট্রি", "কবলা"), ["property deed legal document close up", "land registry office document processing"]),
+            (("খতিয়ান", "খতিয়ান", "পর্চা", "দাগ নম্বর", "মৌজা"), ["cadastral land record map close up", "land ownership record documents"]),
+            (("মামলা", "আদালত", "আইনজীবী", "নোটিশ"), ["lawyer reviewing property dispute documents", "court building exterior legal case"]),
+            (("জরিপ", "মাপজোক", "সার্ভে"), ["land surveyor measuring plot with surveying equipment", "survey tripod field measurement"]),
+        ],
+        "government_services": [
+            (("জন্ম নিবন্ধন", "জন্মসনদ"), ["birth certificate application paperwork", "citizen service desk document verification"]),
+            (("এনআইডি", "জাতীয় পরিচয়", "জাতীয় পরিচয়"), ["national identity card document close up", "citizen identity verification service"]),
+            (("অনলাইন", "ওয়েবসাইট", "ওয়েবসাইট", "আবেদন"), ["person completing online government application on laptop", "official public service portal computer screen"]),
+            (("লাইসেন্স", "নিবন্ধন", "সনদ"), ["official license certificate paperwork", "government service counter document processing"]),
+        ],
+        "travel_passport": [
+            (("ভিসা", "পাসপোর্ট"), ["passport and visa documents close up", "airport immigration document check"]),
+            (("বিমান", "বিমানবন্দর", "ফ্লাইট"), ["airport departure hall airplane boarding"]),
+            (("হোটেল", "থাকা", "ভ্রমণ"), ["hotel check in travel luggage", "tourist scenic destination travel"]),
+        ],
+        "lifestyle": [
+            (("রেসিপি", "রান্না", "পিঠা", "আচার"), ["traditional Bangladeshi home cooking food preparation", "close up cooking fresh ingredients"]),
+            (("পুষ্টি", "খাবার", "ফল", "সবজি"), ["healthy food ingredients nutrition meal preparation"]),
+            (("ঘর", "পরিচ্ছন্নতা", "গোছানো"), ["home organization cleaning daily routine"]),
+        ],
+        "agriculture": [
+            (("ধান", "ফসল", "চাষ"), ["Bangladesh farmer inspecting rice crop field", "green paddy field agricultural work"]),
+            (("গরু", "দুগ্ধ", "খামার"), ["dairy farmer caring for cattle farm"]),
+            (("সার", "বীজ", "সেচ"), ["farmer applying fertilizer seed planting irrigation"]),
+        ],
+        "finance_govt": [
+            (("রিটার্ন", "আয়কর", "আয়কর", "ট্যাক্স"), ["person reviewing income tax return documents calculator"]),
+            (("ব্যাংক", "মোবাইল ব্যাংকিং", "লেনদেন"), ["mobile banking payment smartphone close up", "bank customer service counter"]),
+            (("ঋণ", "কিস্তি", "সুদ"), ["small business loan paperwork financial consultation"]),
+        ],
+    }
+    for triggers, related_queries in focus_queries.get(domain, []):
+        if any(term in script_text for term in triggers):
+            for query in reversed(related_queries):
+                if query not in ordered:
+                    ordered.insert(0, query)
+
+    # Include concise English phrases already present in the supplied scene plan,
+    # but keep the curated topic-specific queries first.
+    for item in re.split(r"[,;|\n]+", str(keywords or "")):
+        item = item.strip()
+        if item and re.search(r"[A-Za-z]", item) and len(item) <= 70 and item.lower() not in [x.lower() for x in ordered]:
+            ordered.append(item)
+    return ordered[:9]
+
+
+def _expand_diverse_stock_queries(keywords: str, title: str, script: str) -> List[str]:
+    # Curated visual queries are deliberately topic-specific. Do not add generic
+    # library/student footage to legal, land, travel, health or lifestyle videos.
+    return _derive_search_keywords(keywords, title, script)[:9]
 
 
 def create_hook_banner_clip(
@@ -2294,6 +2468,22 @@ def create_dynamic_topic_graphic_clip(
         n_frames = max(1, safe_dur * anim_fps)
 
         layout_mode = clip_idx % 4
+        card_domain = _detect_topic_domain(headline, " ".join(bullet_points), "")
+        accent_by_domain = {
+            "land_law": (180, 120, 45),             # deed / land-record amber
+            "government_services": (22, 163, 74),  # HomeBD green
+            "travel_passport": (14, 116, 144),     # travel teal
+            "health_family": (13, 148, 136),       # calm medical teal
+            "agriculture": (101, 145, 45),         # agriculture green
+            "business": (37, 99, 235),             # business blue
+            "finance_govt": (37, 99, 235),         # finance blue
+            "technology": (79, 70, 229),           # technology indigo
+            "lifestyle": (194, 91, 54),             # warm lifestyle terracotta
+            "education_career": (124, 58, 237),    # education violet
+            "islam": (20, 120, 85),                # deep green
+            "general_info": (22, 163, 74),
+        }
+        card_accent = accent_by_domain.get(card_domain, (22, 163, 74))
 
         base_bg = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
         veil_alpha = 148 if layout_mode == 1 else 78
@@ -2348,8 +2538,8 @@ def create_dynamic_topic_graphic_clip(
             frame = backdrop.copy()
             orb_layer = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
             odraw = ImageDraw.Draw(orb_layer)
-            odraw.ellipse([120 + orb_drift, 90, 340 + orb_drift, 310], fill=(34, 197, 94, 34))
-            odraw.ellipse([VIDEO_WIDTH - 360 - orb_drift, VIDEO_HEIGHT - 320, VIDEO_WIDTH - 120 - orb_drift, VIDEO_HEIGHT - 80], fill=(59, 130, 246, 36))
+            odraw.ellipse([120 + orb_drift, 90, 340 + orb_drift, 310], fill=(*card_accent, 34))
+            odraw.ellipse([VIDEO_WIDTH - 360 - orb_drift, VIDEO_HEIGHT - 320, VIDEO_WIDTH - 120 - orb_drift, VIDEO_HEIGHT - 80], fill=(*card_accent, 36))
             orb_layer = orb_layer.filter(ImageFilter.GaussianBlur(radius=22))
             frame = Image.alpha_composite(frame, orb_layer)
             orb_layer.close()
@@ -2408,8 +2598,8 @@ def create_dynamic_topic_graphic_clip(
                 cx0, cy0, cx1, cy1 = 110, 155 + y_off, VIDEO_WIDTH - 110, VIDEO_HEIGHT - 155 + y_off
                 frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=32, offset_y=14, shadow_alpha=60)
                 draw = ImageDraw.Draw(frame)
-                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=32, fill=(15, 23, 42, 246), outline=(59, 130, 246, 200), width=2)
-                draw.rounded_rectangle([cx0 + 20, cy0 + 28, cx0 + 32, cy1 - 28], radius=6, fill=(59, 130, 246, 255))
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=32, fill=(15, 23, 42, 246), outline=(*card_accent, 200), width=2)
+                draw.rounded_rectangle([cx0 + 20, cy0 + 28, cx0 + 32, cy1 - 28], radius=6, fill=(*card_accent, 255))
 
                 text_col_max_w = (cx1 - cx0) - 620
                 cur_y = cy0 + 52 + int((1.0 - e_head) * 12)
@@ -2481,7 +2671,7 @@ def create_dynamic_topic_graphic_clip(
                 cx0, cy0, cx1, cy1 = 105, 165 + y_off, VIDEO_WIDTH - 105, VIDEO_HEIGHT - 165 + y_off
                 frame = _draw_soft_drop_shadow(frame, cx0, cy0, cx1, cy1, radius=30, offset_y=12, shadow_alpha=46)
                 draw = ImageDraw.Draw(frame)
-                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=30, fill=(255, 255, 255, 250), outline=(22, 163, 74, 190), width=2)
+                draw.rounded_rectangle([cx0, cy0, cx1, cy1], radius=30, fill=(255, 255, 255, 250), outline=(*card_accent, 210), width=2)
 
                 left_w = (cx1 - cx0) - 590
                 cur_y = cy0 + 46 + int((1.0 - e_head) * 10)
@@ -2976,7 +3166,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
         if not pixabay_key and not pexels_key:
             print("ℹ️ PIXABAY_API_KEY / PEXELS_API_KEY সেট নেই; মোশন গ্রাফিক্স ফুটেজ ও লাইভ স্ক্রিনশট ব্যবহার করা হচ্ছে।")
         extra_motion = _create_animated_motion_graphic_footage_fallback(
-            title=title, script=script, work_dir=work_dir, count=max(3, min(5, remaining_slots or 4))
+            title=title, script=script, work_dir=work_dir, count=max(5, min(7, remaining_slots or 6))
         )
         downloaded.extend(extra_motion)
 
@@ -3188,6 +3378,25 @@ def _build_base_visual_layer(
     )
 
 
+def _select_bgm_track(title: str, script_text: str, work_dir: str) -> str:
+    """Select a topic-specific, user-supplied music bed when available."""
+    domain = _detect_topic_domain(title, script_text, "")
+    candidates = [
+        f"bgm_{domain}.mp3",
+        f"bgm_{domain}.wav",
+        BGM_FILE,
+        "bgm.wav",
+    ]
+    search_dirs = [os.getcwd(), os.path.dirname(os.path.abspath(__file__))]
+    for candidate in candidates:
+        for base_dir in search_dirs:
+            path = os.path.join(base_dir, candidate)
+            if os.path.isfile(path) and os.path.getsize(path) > 1024:
+                print(f"🎵 Selected background music: {os.path.basename(path)} ({domain})")
+                return path
+    return ""
+
+
 def build_final_long_video(
     title: str,
     voice_wav: str,
@@ -3260,16 +3469,26 @@ def build_final_long_video(
         "-i", outro_mp4,
         "-i", thumb_motion_mp4,
     ]
-    effective_bgm_path = BGM_FILE if os.path.exists(BGM_FILE) else ""
+    effective_bgm_path = _select_bgm_track(title, script_text, work_dir)
+    using_external_bgm = bool(effective_bgm_path)
     if not effective_bgm_path:
         synth_bgm = os.path.join(work_dir, "soft_ambient_bgm.wav")
         try:
-            chord_notes = [
+            music_domain = _detect_topic_domain(title, script_text, "")
+            chord_palettes = {
+                "land_law": [(196.00, 246.94, 293.66), (174.61, 220.00, 261.63), (146.83, 185.00, 220.00), (164.81, 207.65, 246.94)],
+                "government_services": [(220.00, 261.63, 329.63), (196.00, 246.94, 293.66), (174.61, 220.00, 261.63), (196.00, 246.94, 293.66)],
+                "travel_passport": [(261.63, 329.63, 392.00), (220.00, 293.66, 349.23), (246.94, 329.63, 392.00), (196.00, 261.63, 329.63)],
+                "lifestyle": [(261.63, 329.63, 392.00), (293.66, 349.23, 440.00), (220.00, 293.66, 349.23), (246.94, 329.63, 392.00)],
+                "health_family": [(220.00, 261.63, 329.63), (196.00, 246.94, 293.66), (220.00, 261.63, 329.63), (174.61, 220.00, 261.63)],
+                "agriculture": [(196.00, 246.94, 293.66), (220.00, 261.63, 329.63), (174.61, 220.00, 261.63), (196.00, 246.94, 293.66)],
+            }
+            chord_notes = chord_palettes.get(music_domain, [
                 (261.63, 329.63, 392.00),
                 (220.00, 261.63, 329.63),
                 (174.61, 220.00, 261.63),
                 (196.00, 246.94, 293.66),
-            ]
+            ])
             bar_dur = 4.0
             total_bars = max(2, int(math.ceil((total_duration + 1.5) / bar_dur)))
             bar_wavs = []
@@ -3329,14 +3548,15 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.85, BGM_VOICE_VOLUME * 5.0) if effective_bgm_path == BGM_FILE else 6.5
-        outro_vol = max(0.65, BGM_OUTRO_VOLUME * 3.8) if effective_bgm_path == BGM_FILE else 8.5
+        body_vol = max(0.35, BGM_VOICE_VOLUME * 2.2) if using_external_bgm else 6.5
+        outro_vol = max(0.45, BGM_OUTRO_VOLUME * 2.2) if using_external_bgm else 8.5
         f_parts.extend([
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=3000,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
-            f"[bgm_body][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
-            f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f}[v_pad]",
-            f"[v_pad][bgm_clean]amix=inputs=2:duration=first:weights='1.0 1.0':dropout_transition=0:normalize=0,volume=1.05[a_final]",
+            f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f},asplit=2[v_voice_mix][v_voice_sc]",
+            f"[bgm_body][v_voice_sc]sidechaincompress=threshold=0.025:ratio=8:attack=18:release=320[bgm_body_ducked]",
+            f"[bgm_body_ducked][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
+            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.72':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
@@ -3623,7 +3843,7 @@ def main():
 
             cinematic_clips = []
             scene_sources = substantive_pts if substantive_pts else [clean_title_for_vo]
-            for sc_i in range(min(6, len(scene_sources))):
+            for sc_i in range(min(8, len(scene_sources))):
                 sc_bg = stock_clips[sc_i % len(stock_clips)] if stock_clips else None
                 sc_clip = create_cinematic_scene_clip(
                     clean_title_for_vo, scene_sources[sc_i], work_dir, sc_i, duration=7, bg_footage_clip=sc_bg
@@ -3631,16 +3851,17 @@ def main():
                 if sc_clip:
                     cinematic_clips.append(sc_clip)
 
-            card_count = max(2, min(5, math.ceil(max(1, len(substantive_pts)) / 3)))
+            card_count = max(3, min(6, math.ceil(max(1, len(substantive_pts)) / 2)))
             card_clips = []
             bg_pool = cinematic_clips + stock_clips
             for c_idx in range(card_count):
                 pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
                 if not pts:
-                    pts = substantive_pts[:2] if substantive_pts else [clean_title_for_vo]
+                    # Avoid recycling the first card's wording when a script is short.
+                    pts = substantive_pts[-2:] if substantive_pts else [clean_title_for_vo]
                 bg_seed = bg_pool[c_idx % len(bg_pool)] if bg_pool else None
                 m_clip = create_dynamic_topic_graphic_clip(
-                    clean_title_for_vo, pts, work_dir, c_idx, duration=7, bg_footage_clip=bg_seed
+                    clean_title_for_vo, pts, work_dir, 40 + c_idx, duration=7, bg_footage_clip=bg_seed
                 )
                 if m_clip:
                     card_clips.append(m_clip)
