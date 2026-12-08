@@ -532,12 +532,12 @@ def clean_voiceover_script(text: str) -> str:
     t = re.sub(r"```[\s\S]*?```", " ", t)
     t = re.sub(
         r"(?:হোম\s*বিডি\s*ইনফো\s*(?:ডট\s*কম)?|HomeBDinfo|HomeBDInfo)\s*\(?homebdinfo\.com\)?",
-        "এই নির্দেশিকায়",
+        BRAND_NAME,
         t,
         flags=re.IGNORECASE,
     )
-    t = re.sub(r"https?://(?:www\.)?homebdinfo\.com\S*", "", t, flags=re.IGNORECASE)
-    t = re.sub(r"(?:www\.)?homebdinfo\.com", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"https?://(?:www\.)?homebdinfo\.com\S*", BRAND_NAME, t, flags=re.IGNORECASE)
+    t = re.sub(r"(?:www\.)?homebdinfo\.com", BRAND_NAME, t, flags=re.IGNORECASE)
 
     t = re.sub(
         r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]+",
@@ -554,7 +554,7 @@ def clean_voiceover_script(text: str) -> str:
     t = re.sub(r"\s*[—–-]\s*", ", ", t)
     t = normalize_salam_and_headings(t)
     t = re.sub(r"\s+", " ", t).strip()
-    return t or "আজকের বিশেষ আলোচনায় আপনাকে স্বাগতম।"
+    return t or f"{BRAND_NAME} এর বিশেষ আলোচনায় আপনাকে স্বাগতম।"
 
 
 def split_clauses_for_tts(script: str) -> List[Dict]:
@@ -698,7 +698,7 @@ def _concat_wav_files_via_list(wav_files: List[str], out_wav: str, work_dir: str
     list_txt = os.path.join(work_dir, f"concat_list_{int(time.time()*1000)%100000}.txt")
     with open(list_txt, "w", encoding="utf-8") as lf:
         for nf in normalized_files:
-            abs_nf = os.path.abspath(nf).replace("\\", "/")
+            abs_nf = os.path.abspath(nf).replace(chr(92), "/")
             lf.write(f"file '{abs_nf}'\n")
 
     subprocess.run(
@@ -1108,7 +1108,6 @@ def create_minimal_watermark_png(out_path: str):
             resized_logo = raw_logo.resize((lw, lh), Image.Resampling.LANCZOS)
 
             r_ch, g_ch, b_ch, a_ch = resized_logo.split()
-            # If the source logo has no real transparency (all opaque white/box), keep subtle alpha
             if a_ch.getextrema()[0] >= 250:
                 soft_a = a_ch.point(lambda v: int(v * 0.65))
             else:
@@ -1186,6 +1185,21 @@ def _smooth_ease_out(x: float) -> float:
     return 1.0 - ((1.0 - x) ** 3)
 
 
+def _detect_topic_domain(title: str, script: str, keywords: str) -> str:
+    txt = f"{title} {script[:1200]} {keywords}".lower()
+    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
+        return "land_law"
+    if any(k in txt for k in ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]):
+        return "health_family"
+    if any(k in txt for k in ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী"]):
+        return "travel_passport"
+    if any(k in txt for k in ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়"]):
+        return "finance_govt"
+    if any(k in txt for k in ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি"]):
+        return "education_career"
+    return "general_info"
+
+
 def create_hook_banner_clip(
     title: str,
     hook_line: str,
@@ -1237,6 +1251,25 @@ def create_hook_banner_clip(
     card_x1 = card_x0 + card_w
     card_y1 = card_y0 + card_h
 
+    domain_tag_map = {
+        "land_law": "আইন, ভূমি ও বাস্তব নির্দেশনা • বিশেষ বিশ্লেষণ",
+        "health_family": "পরিবার, স্বাস্থ্য ও সুরক্ষা গাইড • করণীয়",
+        "travel_passport": "ভ্রমণ, পাসপোর্ট ও নিয়মাবলি • আপডেট",
+        "finance_govt": "অর্থ, নিয়ম ও গুরুত্বপূর্ণ তথ্য • বিশ্লেষণ",
+        "education_career": "শিক্ষা, ক্যারিয়ার ও প্রস্তুতি • গাইডলাইন",
+        "general_info": "সঠিক নিয়ম, তথ্য ও ব্যবহারিক করণীয়",
+    }
+    hook_domain = _detect_topic_domain(clean_title, clean_hook, "")
+    accent_map = {
+        "land_law": ((22, 163, 74), (74, 222, 128)),
+        "health_family": ((13, 148, 136), (45, 212, 191)),
+        "travel_passport": ((37, 99, 235), (96, 165, 250)),
+        "finance_govt": ((217, 119, 6), (251, 191, 36)),
+        "education_career": ((124, 58, 237), (192, 132, 252)),
+        "general_info": ((220, 38, 38), (74, 222, 128)),
+    }
+    accent_primary, accent_soft = accent_map.get(hook_domain, ((220, 38, 38), (74, 222, 128)))
+
     for f_idx in range(n_frames):
         t_sec = f_idx / 15.0
         e_card = _smooth_ease_out(min(1.0, t_sec / 0.35))
@@ -1282,25 +1315,6 @@ def create_hook_banner_clip(
             _draw_green_checkmark(draw, hook_row_x - 32, cur_y + 23, size=19)
             render_two_tone_text_line(draw, hook_row_x + 4, cur_y, hl, bn_h, en_h, base_fill=(30, 41, 59, 255))
             cur_y += 54
-
-        domain_tag_map = {
-            "land_law": "আইন, ভূমি ও বাস্তব নির্দেশনা • বিশেষ বিশ্লেষণ",
-            "health_family": "পরিবার, স্বাস্থ্য ও সুরক্ষা গাইড • করণীয়",
-            "travel_passport": "ভ্রমণ, পাসপোর্ট ও নিয়মাবলি • আপডেট",
-            "finance_govt": "অর্থ, নিয়ম ও গুরুত্বপূর্ণ তথ্য • বিশ্লেষণ",
-            "education_career": "শিক্ষা, ক্যারিয়ার ও প্রস্তুতি • গাইডলাইন",
-            "general_info": "সঠিক নিয়ম, তথ্য ও ব্যবহারিক করণীয়",
-        }
-        hook_domain = _detect_topic_domain(clean_title, clean_hook, "")
-        accent_map = {
-            "land_law": ((22, 163, 74), (74, 222, 128)),
-            "health_family": ((13, 148, 136), (45, 212, 191)),
-            "travel_passport": ((37, 99, 235), (96, 165, 250)),
-            "finance_govt": ((217, 119, 6), (251, 191, 36)),
-            "education_career": ((124, 58, 237), (192, 132, 252)),
-            "general_info": ((220, 38, 38), (74, 222, 128)),
-        }
-        accent_primary, accent_soft = accent_map.get(hook_domain, ((220, 38, 38), (74, 222, 128)))
 
         ticker_h = 46
         ty0 = VIDEO_HEIGHT - ticker_h - 14
@@ -1368,8 +1382,6 @@ def create_thumbnail_motion_clip(
     clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
     bn_t = find_font(BENGALI_FONT_PATHS, 62)
     en_t = find_font(LATIN_FONT_PATHS, 56)
-    bn_p = find_font(BENGALI_FONT_PATHS, 25)
-    en_p = find_font(LATIN_FONT_PATHS, 25)
     bn_sub = find_font(BENGALI_FONT_PATHS, 30)
     en_sub = find_font(LATIN_FONT_PATHS, 28)
 
@@ -1410,8 +1422,6 @@ def create_thumbnail_motion_clip(
             draw = ImageDraw.Draw(frame)
             draw.ellipse([76, 54, 76 + lw + 22, 54 + lh + 22], fill=(255, 255, 255, 252), outline=(226, 232, 240, 255), width=2)
             frame.paste(logo_img, (87, 65), logo_img)
-
-        # Brand pill removed per clean visual rule
 
         frame = _draw_soft_drop_shadow(frame, 76, box_y0 + y_off, VIDEO_WIDTH - 76, box_y1 + y_off, radius=34, offset_y=14, shadow_alpha=44)
         draw = ImageDraw.Draw(frame)
@@ -1495,8 +1505,6 @@ def create_thumbnail_jpg(
             canvas.paste(logo, (88, 68), logo)
         except Exception:
             pass
-
-    # Brand pill removed from thumbnail per clean visual rule
 
     clean_title = re.sub(r"#\w+|https?://\S+", "", strip_visual_stage_directions(title)).strip()
     bn_t = find_font(BENGALI_FONT_PATHS, 64)
@@ -1836,8 +1844,9 @@ def _encode_smooth_scroll_browser_clip(tall_framed_png: str, out_mp4: str, durat
 
 def _find_matching_homebdinfo_article(title: str, keywords: str = "", script: str = "") -> Optional[Dict]:
     feed_url = "https://www.homebdinfo.com/feeds/posts/default?alt=json"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
     try:
-        resp = requests.get(feed_url, timeout=20)
+        resp = requests.get(feed_url, headers=headers, timeout=20)
         resp.raise_for_status()
         data = resp.json()
         entries = data.get("feed", {}).get("entry", []) or []
@@ -2112,7 +2121,7 @@ def _is_intro_or_salam_only(text: str) -> bool:
     return False
 
 
-def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
+def _extract_substantive_points(script: str, max_points: int = 24) -> List[str]:
     cleaned = clean_voiceover_script(script)
     clauses = [c["text"].strip() for c in split_clauses_for_tts(cleaned) if c.get("text", "").strip()]
 
@@ -2136,21 +2145,21 @@ def _extract_substantive_points(script: str, max_points: int = 18) -> List[str]:
 def _build_card_subheadline(main_headline: str, points: List[str], clip_idx: int) -> str:
     joined = " ".join(points)
     topic_rules = [
-        (["৬ মাস", "ছয় মাস", "৯ ধারা", "সময়সীমা", "সময়", "দিন", "তারিখ"], "দখল পুনরুদ্ধারের সময়সীমা ও ধারা"),
-        (["১৪৪", "১৪৫", "ফৌজদারি", "পুলিশ", "শান্তি", "শৃঙ্খলা"], "১৪৪ ও ১৪৫ ধারায় শান্তি-শৃঙ্খলা"),
-        (["জাল", "দলিল", "রেজিস্ট্রি", "বাতিল", "এজাহার", "থানা"], "জাল দলিল যাচাই ও আইনি ব্যবস্থা"),
-        (["খতিয়ান", "পর্চা", "নামজারি", "মিউটেশন", "কাগজ", "নথি", "প্রমাণ"], "খতিয়ান, পর্চা ও নামজারি যাচাই"),
-        (["সার্ভে", "মাপ", "সাক্ষ্য", "প্রতিবেশী", "নোটিশ", "আইনজীবী"], "সার্ভে, সাক্ষ্য ও আইনি নোটিশ"),
-        (["ই-নামজারি", "অনলাইন", "ডিজিটাল", "সীমানা", "সাইনবোর্ড", "চাষাবাদ"], "ডিজিটাল সেবা ও জমি সুরক্ষার উপায়"),
-        (["আপস", "লেনদেন", "দেওয়ানি", "আদালত", "মালিকানা", "দখল"], "মালিকানা, দখল ও স্থায়ী সমাধান"),
+        (["৬ মাস", "ছয় মাস", "৯ ধারা", "সময়সীমা", "সময়", "দিন", "তারিখ"], "সময়সীমা ও আইনি ধারা"),
+        (["১৪৪", "১৪৫", "ফৌজদারি", "পুলিশ", "শান্তি", "শৃঙ্খলা"], "আইনশৃঙ্খলা ও প্রশাসনিক ব্যবস্থা"),
+        (["জাল", "দলিল", "রেজিস্ট্রি", "বাতিল", "এজাহার", "থানা"], "নথি যাচাই ও আইনি প্রতিকার"),
+        (["খতিয়ান", "পর্চা", "নামজারি", "মিউটেশন", "কাগজ", "নথি", "প্রমাণ"], "প্রয়োজনীয় নথি ও তথ্য যাচাই"),
+        (["সার্ভে", "মাপ", "সাক্ষ্য", "প্রতিবেশী", "নোটিশ", "আইনজীবী"], "যাচাই-বাছাই ও আইনি পদক্ষেপ"),
+        (["ই-নামজারি", "অনলাইন", "ডিজিটাল", "সীমানা", "সাইনবোর্ড", "চাষাবাদ"], "ডিজিটাল সেবা ও সুরক্ষা কৌশল"),
+        (["আপস", "লেনদেন", "দেওয়ানি", "আদালত", "মালিকানা", "দখল"], "সমাধান, অধিকার ও করণীয়"),
     ]
     fallback_titles = [
-        "দখল পুনরুদ্ধারের আইনি নিয়ম",
-        "প্রয়োজনীয় নথি ও প্রমাণ যাচাই",
+        "মূল নির্দেশনা ও নিয়মাবলি",
+        "প্রয়োজনীয় তথ্য ও যাচাই",
         "সতর্কতা ও করণীয় পদক্ষেপ",
-        "আদালত ও প্রশাসনিক প্রতিকার",
-        "জমি সুরক্ষায় বাস্তব পরামর্শ",
-        "ভুল এড়িয়ে চলার নির্দেশনা",
+        "বাস্তব সমাধান ও পরামর্শ",
+        "গুরুত্বপূর্ণ দিকনির্দেশনা",
+        "ভুল এড়িয়ে চলার উপায়",
     ]
     chosen = None
     for keys, sub_h in topic_rules:
@@ -2447,21 +2456,6 @@ def create_dynamic_topic_graphic_clip(
     except Exception as exc:
         print(f"Warning: dynamic topic graphic clip error: {exc}")
         return None
-
-
-def _detect_topic_domain(title: str, script: str, keywords: str) -> str:
-    txt = f"{title} {script[:1200]} {keywords}".lower()
-    if any(k in txt for k in ["জমি", "দখল", "খতিয়ান", "নামজারি", "পর্চা", "দলিল", "ভূমি", "মামলা", "আদালত", "দেওয়ানি", "ফৌজদারি", "আইন", "ধারা", "সার্ভে", "মাপ"]):
-        return "land_law"
-    if any(k in txt for k in ["শিশু", "বাচ্চা", "শীত", "সর্দি", "কাশি", "নিউমোনিয়া", "স্বাস্থ্য", "হাসপাতাল", "চিকিৎসা", "ওষুধ"]):
-        return "health_family"
-    if any(k in txt for k in ["পাসপোর্ট", "ভিসা", "বিমানবন্দর", "ভ্রমণ", "প্রবাসী"]):
-        return "travel_passport"
-    if any(k in txt for k in ["ট্যাক্স", "ভ্যাট", "কাস্টমস", "বন্দর", "ব্যাংক", "ঋণ", "টাকা", "কার্ড", "আয়"]):
-        return "finance_govt"
-    if any(k in txt for k in ["শিক্ষা", "পরীক্ষা", "ভর্তি", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "চাকরি"]):
-        return "education_career"
-    return "general_info"
 
 
 def create_cinematic_scene_clip(
@@ -2906,7 +2900,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 # 7. SUBTITLE OVERLAY & FINAL 16:9 LONG VIDEO ASSEMBLY (ZERO BLACK SCREEN)
 # ---------------------------------------------------------
 def _escape_concat_path(path_str: str) -> str:
-    abs_p = os.path.abspath(path_str).replace("\\", "/")
+    abs_p = os.path.abspath(path_str).replace(chr(92), "/")
     return abs_p.replace("'", "'" + chr(92) + "''")
 
 
