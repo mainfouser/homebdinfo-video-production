@@ -2869,81 +2869,129 @@ def _build_fallback_infographic_clips(
 
 
 def _derive_search_keywords(keywords: str, title: str, script: str) -> List[str]:
-    kw_list = [k.strip() for k in str(keywords or "").split(",") if k.strip() and re.search(r"[A-Za-z]", k)]
-    combined_text = f"{title} {script}".lower()
+    """Return topic-specific stock-footage searches; avoid generic unrelated filler."""
     domain = _detect_topic_domain(title, script, keywords)
-    domain_queries = {
+    curated = {
         "land_law": [
-            "legal document signing desk",
-            "reading contract papers office",
-            "land map survey measurement",
-            "courthouse law books library",
-            "handwriting notes notebook",
-            "business consultation discussion",
+            "Bangladesh land surveyor measuring plot boundary with survey equipment",
+            "Bangladesh mouza cadastral land map close up on table",
+            "Bangladesh land deed registration papers official document close up",
+            "Bangladesh land office citizen service counter paperwork",
+            "lawyer and client reviewing property ownership documents office",
+            "judge courtroom legal hearing gavel law books",
+            "rural land boundary fence field Bangladesh aerial view",
+            "person checking land record map and documents at desk",
+            "court building exterior Bangladesh justice",
         ],
-        "health_family": [
-            "mother child care",
-            "warm winter clothing",
-            "family wellness care",
-            "healthy nutrition",
-            "calm home care",
-            "sunny morning family",
+        "government_services": [
+            "Bangladesh government citizen service center people receiving service",
+            "Bangladesh official application form filling at service desk",
+            "Bangladesh national identity card document verification close up",
+            "Bangladesh birth registration certificate official paperwork",
+            "Bangladesh government office computer operator helping citizen",
+            "person submitting online government application on laptop",
+            "Bangladesh passport office queue service counter",
+            "official document stamp signature verification close up",
         ],
         "travel_passport": [
-            "airport terminal",
-            "travel passport",
-            "airplane flight",
-            "luggage travel suitcase",
-            "document check counter",
+            "Bangladesh airport international departure terminal travelers luggage",
+            "passport visa immigration document inspection close up",
+            "airplane takeoff runway golden hour cinematic",
+            "Bangladesh scenic tourism river hills beach aerial travel",
+            "traveler checking in at airport counter passport",
+            "train journey Bangladesh countryside window view",
+            "hotel reception traveler check in suitcase",
+            "family tourists exploring destination travel footage",
+        ],
+        "health_family": [
+            "doctor explaining medical report to patient clinic consultation",
+            "Bangladesh family healthcare doctor consultation clinic",
+            "healthy meal preparation fresh vegetables home kitchen",
+            "parent caring for child at home natural lifestyle",
+            "pharmacist explaining medicine at pharmacy counter",
+            "medical professional checking patient blood pressure",
+        ],
+        "agriculture": [
+            "Bangladesh farmer working green paddy field cinematic",
+            "close up rice crop golden paddy field Bangladesh",
+            "agricultural officer inspecting crops with farmer",
+            "Bangladesh vegetable farming irrigation rural field",
+            "dairy farmer feeding cattle clean farm",
+            "farmer examining crop leaves in field close up",
+            "rural Bangladesh agricultural harvest workers",
+        ],
+        "business": [
+            "Bangladesh small business owner serving customer retail shop",
+            "Bangladesh ecommerce seller packing online orders",
+            "small business owner checking digital payment smartphone",
+            "trade license business registration paperwork desk",
+            "entrepreneur discussing business plan with colleague",
+            "local shop owner managing inventory and sales",
         ],
         "finance_govt": [
-            "digital banking laptop",
-            "financial chart",
-            "office finance",
-            "reading contract papers office",
-            "business consultation discussion",
+            "Bangladesh bank customer service counter transaction",
+            "person preparing income tax return documents calculator",
+            "accountant reviewing financial statements calculator desk",
+            "mobile banking transaction smartphone close up",
+            "bank officer explaining account documents to customer",
+            "person signing financial paperwork at office",
+        ],
+        "technology": [
+            "person using smartphone digital app close up",
+            "software developer working on computer multiple screens",
+            "Bangladesh mobile phone user digital service",
+            "computer network data center server room",
+            "person setting up smartphone security settings",
+            "digital payment contactless phone transaction",
+        ],
+        "lifestyle": [
+            "Bangladeshi home cooking fresh meal kitchen cinematic",
+            "family preparing traditional food at home",
+            "home organization cleaning daily routine",
+            "fresh seasonal fruits vegetables market close up",
+            "person gardening plants balcony home lifestyle",
+            "family spending relaxed time at home",
         ],
         "education_career": [
-            "students studying library",
-            "classroom learning",
-            "notebook desk",
-            "handwriting notes notebook",
-            "reading contract papers office",
+            "Bangladesh student preparing for examination at desk",
+            "teacher explaining lesson in classroom Bangladesh",
+            "graduate attending job interview office",
+            "student using computer for online admission application",
+            "career counseling student professional discussion",
+        ],
+        "islam": [
+            "mosque architecture peaceful morning Bangladesh",
+            "person reading Quran on wooden rehal respectful setting",
+            "Islamic geometric architecture detail mosque interior",
+            "family preparing iftar table Ramadan Bangladesh",
+            "prayer hall mosque wide peaceful shot",
+        ],
+        "general_info": [
+            "Bangladesh citizen using public information service office",
+            "person researching official information on laptop desk",
+            "Bangladesh city daily life street documentary",
+            "close up hands reviewing important paperwork",
+            "professional explaining information to customer office",
         ],
     }
-    if domain in domain_queries:
-        ordered = []
-        for dq in domain_queries[domain]:
-            if dq not in ordered:
-                ordered.append(dq)
-        for k in kw_list:
-            if k not in ordered:
-                ordered.append(k)
-        return ordered[:8]
-
-    topic_map = [
-        (["baby", "child", "শিশু", "বাচ্চা", "winter", "শীত", "cold", "সর্দি", "কাশি", "নিউমোনিয়া"], ["mother child care", "warm winter clothing", "sunny morning family", "healthy food family"]),
-        (["passport", "পাসপোর্ট", "visa", "ভিসা", "travel", "ভ্রমণ"], ["airport terminal", "travel passport", "airplane flight"]),
-        (["tax", "ট্যাক্স", "vat", "ভ্যাট", "customs", "কাস্টমস", "port", "বন্দর", "trade", "বাণিজ্য"], ["cargo ship port", "office finance", "business analytics"]),
-        (["company", "কোম্পানি", "business", "ব্যবসা", "registration", "নিবন্ধন", "office", "অফিস"], ["modern office meeting", "corporate teamwork", "business strategy"]),
-        (["health", "স্বাস্থ্য", "hospital", "চিকিৎসা", "medicine", "ওষুধ"], ["family wellness care", "healthy nutrition", "calm home care"]),
-        (["education", "শিক্ষা", "exam", "পরীক্ষা", "student", "ভর্তি", "university"], ["students studying library", "classroom learning", "notebook desk"]),
-        (["bank", "ব্যাংক", "loan", "ঋণ", "money", "টাকা", "card", "কার্ড", "online", "অনলাইন"], ["digital banking laptop", "financial chart", "smartphone payment"]),
-    ]
-    for triggers, mapped_kws in topic_map:
-        if any(t in combined_text for t in triggers):
-            for mk in mapped_kws:
-                if mk not in kw_list:
-                    kw_list.append(mk)
-
-    defaults = ["calm family home", "warm sunlight nature", "healthy lifestyle", "document reading", "daily routine"]
-    for dk in defaults:
-        if len(kw_list) >= 6:
-            break
-        if dk not in kw_list:
-            kw_list.append(dk)
-    return kw_list[:7]
-
+    # Keep the strongest domain-specific searches first. Only add a few explicit,
+    # meaningful phrases from the supplied scene plan; never add generic filler.
+    queries = list(curated.get(domain, curated["general_info"]))
+    extras = []
+    for raw in re.split(r"[\n,;|]+", str(keywords or "")):
+        item = re.sub(r"\s+", " ", raw).strip(" -•#")
+        if 8 <= len(item) <= 72 and re.search(r"[\u0980-\u09FF]", item):
+            # Bengali phrases are not reliable stock-search queries; retain only
+            # short named subjects after translating via the curated domain list.
+            continue
+        if 8 <= len(item) <= 72 and re.search(r"[A-Za-z]", item):
+            low = item.lower()
+            if not any(x in low for x in ("http", "#", "scene", "voiceover", "hook")):
+                extras.append(item)
+    for item in extras[:2]:
+        if item not in queries:
+            queries.append(item)
+    return queries[:9]
 
 def _is_greenscreen_or_irrelevant_clip(clip_path: str, work_dir: str) -> bool:
     if not clip_path or not os.path.exists(clip_path):
@@ -3164,7 +3212,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
 
     if not downloaded:
         if not pixabay_key and not pexels_key:
-            print("ℹ️ PIXABAY_API_KEY / PEXELS_API_KEY সেট নেই; মোশন গ্রাফিক্স ফুটেজ ও লাইভ স্ক্রিনশট ব্যবহার করা হচ্ছে।")
+            print("⚠️ PIXABAY_API_KEY / PEXELS_API_KEY সেট নেই; বাস্তব স্টক ফুটেজ পাওয়া যাবে না। API key যোগ করলে বিষয়ভিত্তিক ভিডিও ফুটেজ ব্যবহার হবে।")
         extra_motion = _create_animated_motion_graphic_footage_fallback(
             title=title, script=script, work_dir=work_dir, count=max(5, min(7, remaining_slots or 6))
         )
@@ -3397,6 +3445,84 @@ def _select_bgm_track(title: str, script_text: str, work_dir: str) -> str:
     return ""
 
 
+
+def _generate_original_bgm_track(out_path: str, duration: float, domain: str) -> str:
+    """Create an original, soft instrumental bed (pad, pluck, bass and light pulse).
+
+    Uses only Python's standard library, so GitHub Actions needs no extra package.
+    The result is deliberately instrumental and mixed quietly under Bengali speech.
+    """
+    import wave
+    import struct
+    import math as _math
+    import random as _random
+
+    sample_rate = 22050
+    total_frames = max(sample_rate * 8, int(sample_rate * max(8.0, duration)))
+    chord_sets = {
+        "land_law": [(196.00, 246.94, 293.66), (174.61, 220.00, 261.63), (146.83, 185.00, 220.00), (164.81, 207.65, 246.94)],
+        "government_services": [(220.00, 261.63, 329.63), (196.00, 246.94, 293.66), (174.61, 220.00, 261.63), (196.00, 246.94, 293.66)],
+        "travel_passport": [(261.63, 329.63, 392.00), (220.00, 293.66, 349.23), (246.94, 329.63, 392.00), (196.00, 261.63, 329.63)],
+        "lifestyle": [(261.63, 329.63, 392.00), (293.66, 349.23, 440.00), (220.00, 261.63, 349.23), (246.94, 329.63, 392.00)],
+        "health_family": [(220.00, 261.63, 329.63), (196.00, 246.94, 293.66), (220.00, 261.63, 329.63), (174.61, 220.00, 293.66)],
+        "agriculture": [(196.00, 246.94, 293.66), (220.00, 261.63, 329.63), (174.61, 220.00, 261.63), (196.00, 246.94, 293.66)],
+    }
+    chords = chord_sets.get(domain, chord_sets["government_services"])
+    rng = _random.Random(80421)
+    noise = [rng.uniform(-1.0, 1.0) for _ in range(sample_rate)]
+    samples = bytearray()
+    beat = 0.5  # gentle 120 BPM pulse
+    arpeggio = (0, 1, 2, 1, 0, 2, 1, 2)
+    fade_in = 4.0
+    fade_out = min(5.0, max(2.0, duration * 0.08))
+    for i in range(total_frames):
+        t = i / sample_rate
+        bar = int(t // 4.0)
+        chord = chords[bar % len(chords)]
+        phase = t % 4.0
+        # Warm, soft sustained chord with gentle slow movement.
+        pad = 0.0
+        for j, freq in enumerate(chord):
+            vibrato = 1.0 + 0.0015 * _math.sin(2.0 * _math.pi * (0.12 + j * 0.025) * t)
+            pad += 0.050 * _math.sin(2.0 * _math.pi * freq * vibrato * t + j * 0.7)
+            pad += 0.012 * _math.sin(2.0 * _math.pi * (freq * 2.0) * t + j * 0.4)
+        # Short plucked notes create a recognizable melodic movement.
+        step = int(t / beat)
+        local = t - step * beat
+        note_idx = arpeggio[step % len(arpeggio)]
+        note = chord[note_idx] * (2.0 if step % 8 in (4, 5, 6, 7) else 1.0)
+        env = _math.exp(-local * 7.0)
+        pluck = 0.105 * env * (_math.sin(2.0 * _math.pi * note * local) + 0.22 * _math.sin(2.0 * _math.pi * note * 2.01 * local))
+        # Soft low pulse on alternating beats; no aggressive drums.
+        beat_phase = t % 1.0
+        bass_env = _math.exp(-beat_phase * 8.0)
+        bass = 0.075 * bass_env * _math.sin(2.0 * _math.pi * (chord[0] / 2.0) * beat_phase)
+        kick_phase = t % 2.0
+        kick_env = _math.exp(-kick_phase * 18.0)
+        kick = 0.055 * kick_env * _math.sin(2.0 * _math.pi * (58.0 + 18.0 * _math.exp(-kick_phase * 30.0)) * kick_phase)
+        # A very quiet high-frequency tick gives the bed a little motion.
+        tick_phase = (t + 0.25) % 1.0
+        tick_env = _math.exp(-tick_phase * 65.0)
+        tick = 0.009 * tick_env * noise[int((t * sample_rate) % sample_rate)]
+        value = pad + pluck + bass + kick + tick
+        if t < fade_in:
+            value *= t / fade_in
+        remain = duration - t
+        if remain < fade_out:
+            value *= max(0.0, remain / fade_out)
+        value = max(-0.42, min(0.42, value))
+        # Small stereo offset on the pluck, keeping voice centered and clear.
+        left = value
+        right = pad + pluck * (0.92 if step % 2 else 1.08) + bass + kick + tick
+        right = max(-0.42, min(0.42, right))
+        samples.extend(struct.pack("<hh", int(left * 32767), int(right * 32767)))
+    with wave.open(out_path, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(samples)
+    return out_path
+
 def build_final_long_video(
     title: str,
     voice_wav: str,
@@ -3472,63 +3598,19 @@ def build_final_long_video(
     effective_bgm_path = _select_bgm_track(title, script_text, work_dir)
     using_external_bgm = bool(effective_bgm_path)
     if not effective_bgm_path:
-        synth_bgm = os.path.join(work_dir, "soft_ambient_bgm.wav")
+        synth_bgm = os.path.join(work_dir, "homebdinfo_original_instrumental.wav")
         try:
             music_domain = _detect_topic_domain(title, script_text, "")
-            chord_palettes = {
-                "land_law": [(196.00, 246.94, 293.66), (174.61, 220.00, 261.63), (146.83, 185.00, 220.00), (164.81, 207.65, 246.94)],
-                "government_services": [(220.00, 261.63, 329.63), (196.00, 246.94, 293.66), (174.61, 220.00, 261.63), (196.00, 246.94, 293.66)],
-                "travel_passport": [(261.63, 329.63, 392.00), (220.00, 293.66, 349.23), (246.94, 329.63, 392.00), (196.00, 261.63, 329.63)],
-                "lifestyle": [(261.63, 329.63, 392.00), (293.66, 349.23, 440.00), (220.00, 293.66, 349.23), (246.94, 329.63, 392.00)],
-                "health_family": [(220.00, 261.63, 329.63), (196.00, 246.94, 293.66), (220.00, 261.63, 329.63), (174.61, 220.00, 261.63)],
-                "agriculture": [(196.00, 246.94, 293.66), (220.00, 261.63, 329.63), (174.61, 220.00, 261.63), (196.00, 246.94, 293.66)],
-            }
-            chord_notes = chord_palettes.get(music_domain, [
-                (261.63, 329.63, 392.00),
-                (220.00, 261.63, 329.63),
-                (174.61, 220.00, 261.63),
-                (196.00, 246.94, 293.66),
-            ])
-            bar_dur = 4.0
-            total_bars = max(2, int(math.ceil((total_duration + 1.5) / bar_dur)))
-            bar_wavs = []
-            for b_i in range(total_bars):
-                n1, n2, n3 = chord_notes[b_i % len(chord_notes)]
-                shift = 1.0 + (0.015 * ((b_i // 4) % 3))
-                f1, f2, f3 = n1 * shift, n2 * shift, n3 * shift
-                bw = os.path.join(work_dir, f"bgm_bar_{b_i:03d}.wav")
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-threads", "2",
-                        "-f", "lavfi", "-i", f"sine=frequency={f1:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
-                        "-f", "lavfi", "-i", f"sine=frequency={f2:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
-                        "-f", "lavfi", "-i", f"sine=frequency={f3:.2f}:sample_rate=44100:duration={bar_dur:.2f}",
-                        "-filter_complex",
-                        f"[0:a]volume=0.032,lowpass=f=750,afade=t=in:st=0:d=0.8,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v1];"
-                        f"[1:a]volume=0.022,lowpass=f=900,afade=t=in:st=0.2:d=0.9,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v2];"
-                        f"[2:a]volume=0.016,lowpass=f=1100,afade=t=in:st=0.4:d=1.0,afade=t=out:st={bar_dur-0.9:.2f}:d=0.9[v3];"
-                        "[v1][v2][v3]amix=inputs=3:duration=shortest,aformat=sample_fmts=fltp:channel_layouts=stereo",
-                        "-t", f"{bar_dur:.2f}", bw,
-                    ],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                if os.path.exists(bw) and os.path.getsize(bw) > 44:
-                    bar_wavs.append(bw)
-
-            if bar_wavs:
-                _concat_wav_files_via_list(bar_wavs, synth_bgm, work_dir)
-                for bw in bar_wavs:
-                    if os.path.exists(bw):
-                        try:
-                            os.remove(bw)
-                        except Exception:
-                            pass
-                if os.path.exists(synth_bgm) and os.path.getsize(synth_bgm) > 1024:
-                    effective_bgm_path = synth_bgm
-        except Exception:
+            _generate_original_bgm_track(synth_bgm, total_duration, music_domain)
+            if os.path.exists(synth_bgm) and os.path.getsize(synth_bgm) > 4096:
+                effective_bgm_path = synth_bgm
+                using_external_bgm = False
+                print(f"🎵 Generated original instrumental background music ({music_domain}).")
+            else:
+                raise RuntimeError("Generated music file is missing or too small")
+        except Exception as exc:
             effective_bgm_path = ""
+            print(f"⚠️ Background music generation failed: {exc}")
 
     bgm_idx = None
     if effective_bgm_path:
@@ -3548,15 +3630,15 @@ def build_final_long_video(
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
-        body_vol = max(0.35, BGM_VOICE_VOLUME * 2.2) if using_external_bgm else 6.5
-        outro_vol = max(0.45, BGM_OUTRO_VOLUME * 2.2) if using_external_bgm else 8.5
+        body_vol = max(0.35, BGM_VOICE_VOLUME * 2.2) if using_external_bgm else 1.15
+        outro_vol = max(0.45, BGM_OUTRO_VOLUME * 2.2) if using_external_bgm else 1.30
         f_parts.extend([
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=3000,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f},asplit=2[v_voice_mix][v_voice_sc]",
             f"[bgm_body][v_voice_sc]sidechaincompress=threshold=0.025:ratio=8:attack=18:release=320[bgm_body_ducked]",
             f"[bgm_body_ducked][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
-            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.72':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
+            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.78':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
