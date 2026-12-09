@@ -3625,7 +3625,8 @@ def build_final_long_video(
     outro_mp4 = os.path.join(work_dir, "outro_animated_16x9.mp4")
     create_minimal_watermark_png(watermark_png)
     build_animated_outro_clip(outro_mp4, work_dir, duration=OUTRO_DURATION)
-    sub_mov = build_subtitle_overlay_track(kinetic_segments, voice_dur, work_dir)
+    # Voiceover subtitles are intentionally disabled for a cleaner frame.
+    # Informational cards and cinematic visuals remain generated upstream.
 
     base_mp4 = os.path.join(work_dir, "base_layer_16x9.mp4")
     _build_base_visual_layer(
@@ -3648,7 +3649,6 @@ def build_final_long_video(
         "-i", base_mp4,
         "-i", voice_wav,
         "-loop", "1", "-t", f"{total_duration:.2f}", "-i", watermark_png,
-        "-i", sub_mov,
         "-i", outro_mp4,
         "-i", thumb_motion_mp4,
     ]
@@ -3671,32 +3671,32 @@ def build_final_long_video(
 
     bgm_idx = None
     if effective_bgm_path:
-        final_inputs.extend(["-stream_loop", "-1", "-t", f"{total_duration:.2f}", "-i", effective_bgm_path])
-        bgm_idx = 6
+        final_inputs.extend(["-stream_loop", "-1", "-i", effective_bgm_path])
+        bgm_idx = 5
 
     f_parts = [
         f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p,tpad=stop_mode=clone:stop_duration={OUTRO_DURATION:.2f}[v_base]",
         f"[v_base][2:v]overlay=W-w-36:32:enable='between(t,0,{voice_dur:.2f})'[v_wm]",
-        f"[3:v]scale=1760:176,format=rgba[sub_rgba]",
-        f"[v_wm][sub_rgba]overlay=(W-w)/2:828:enable='between(t,0,{voice_dur:.2f})'[v_sub]",
-        f"[v_sub]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
-        f"[v_prog][4:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
-        f"[5:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[thumb_cover]",
+        f"[v_wm]drawbox=x=0:y=0:w='iw*(t/{total_duration:.2f})':h=7:color=#16A34A@0.90:t=fill[v_prog]",
+        f"[v_prog][3:v]overlay=0:0:enable='between(t,{voice_dur:.2f},{total_duration:.2f})'[v_outro]",
+        f"[4:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},format=yuv420p[thumb_cover]",
         f"[v_outro][thumb_cover]overlay=0:0:enable='between(t,0,{cover_dur:.2f})'[v_final]",
     ]
 
     if bgm_idx is not None:
         outro_fade_out_start = max(0.0, OUTRO_DURATION - 0.9)
         # Keep the music clearly below narration; sidechain compression ducks it further on speech.
-        body_vol = min(0.22, max(0.10, BGM_VOICE_VOLUME * 0.55)) if using_external_bgm else 0.18
-        outro_vol = min(0.42, max(0.24, BGM_OUTRO_VOLUME * 0.75)) if using_external_bgm else 0.38
+        # Previous mix reduced music twice (low volume + 0.45 amix weight),
+        # making it nearly inaudible. Keep a clear but speech-safe bed now.
+        body_vol = min(0.30, max(0.22, BGM_VOICE_VOLUME * 0.90)) if using_external_bgm else 0.25
+        outro_vol = min(0.44, max(0.32, BGM_OUTRO_VOLUME * 0.90)) if using_external_bgm else 0.36
         f_parts.extend([
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=3000,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f},asplit=2[v_voice_mix][v_voice_sc]",
             f"[bgm_body][v_voice_sc]sidechaincompress=threshold=0.025:ratio=8:attack=18:release=320[bgm_body_ducked]",
             f"[bgm_body_ducked][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
-            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.45':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
+            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.70':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
@@ -4090,9 +4090,9 @@ def main():
             )
             substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
-            # Visuals are now assembled from the same timed TTS segments used by
-            # subtitle rendering. Each narration window gets its own scene card /
-            # cinematic treatment; stock backgrounds are never modulo-recycled.
+            # Visuals are synchronized to timed TTS segments. Each narration
+            # window gets an informational scene card / cinematic treatment;
+            # no voiceover subtitle strip is rendered over the finished video.
             print(f"   • Downloaded visual assets: {len(stock_clips)} (including any site capture/fallbacks)")
             print(f"   • Narration timing segments: {len(kinetic_segments)}")
             combined_clips = _build_script_synchronized_visual_sequence(
