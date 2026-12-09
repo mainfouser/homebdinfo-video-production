@@ -1995,9 +1995,9 @@ def create_motion_footage_clip(
     return clip_path
 
 
-def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: int = 9):
-    safe_dur = max(1, int(duration))
-    total_frames = max(1, safe_dur * FPS)
+def _encode_lightweight_motion_clip_16x9(image_path: str, out_mp4: str, duration: float = 9):
+    safe_dur = max(0.75, float(duration))
+    total_frames = max(1, int(round(safe_dur * FPS)))
     zoom_expr = f"min(1.09,1.0+0.09*(on/{max(1, total_frames - 1)}))"
     x_expr = "iw/2-(iw/zoom/2)"
     y_expr = "ih/2-(ih/zoom/2)"
@@ -2846,7 +2846,9 @@ def create_cinematic_scene_clip(
         img = Image.alpha_composite(img, glow)
         draw = ImageDraw.Draw(img)
 
-        scene_tag = _build_card_subheadline(title, [focus_text], scene_idx)
+        # The upper label identifies the actual video topic. The large text below
+        # is taken from this exact narration window, not from generic topic rules.
+        scene_tag = _shorten_card_point(title, max_words=8) or BRAND_NAME_BN
         bn_tag = find_font(BENGALI_FONT_PATHS, 24)
         en_tag = find_font(LATIN_FONT_PATHS, 24)
         tw = measure_mixed_text_width(draw, scene_tag, bn_tag, en_tag)
@@ -3400,14 +3402,17 @@ def _build_base_visual_layer(
     fallback_title: str = BRAND_NAME_EN,
     fallback_script: str = "",
 ):
+    """Assemble the narration-ordered visual sequence once, without unrelated cycling."""
     safe_dur = max(1.0, float(voice_dur))
     base_bg_png = os.path.join(work_dir, "base_backdrop_16x9.png")
-    _build_cinematic_backdrop_16x9(seed_clip, work_dir).convert("RGB").save(base_bg_png, "PNG")
+    bg = _build_cinematic_backdrop_16x9(seed_clip, work_dir)
+    bg.convert("RGB").save(base_bg_png, "PNG")
+    bg.close()
 
-    backdrop_motion_mp4 = os.path.join(work_dir, "base_backdrop_motion_16x9.mp4")
-    _encode_lightweight_motion_clip_16x9(base_bg_png, backdrop_motion_mp4, duration=8)
-
-    valid_clips = [cp for cp in visual_clips if cp and os.path.exists(cp) and os.path.getsize(cp) > 1024]
+    valid_clips = [
+        cp for cp in (visual_clips or [])
+        if cp and os.path.isfile(cp) and os.path.getsize(cp) > 1024
+    ]
     if not valid_clips:
         valid_clips = _build_fallback_infographic_clips(
             title=fallback_title,
@@ -3416,56 +3421,32 @@ def _build_base_visual_layer(
             seed_clip=seed_clip,
             min_count=4,
         )
-    if not valid_clips and os.path.exists(backdrop_motion_mp4):
-        valid_clips = [backdrop_motion_mp4]
 
-    timeline_clips = []
-    elapsed = 0.0
-
-    if os.path.exists(hook_mp4) and os.path.getsize(hook_mp4) > 1024:
-        timeline_clips.append(hook_mp4)
-        elapsed += min(HOOK_DURATION, safe_dur)
-
-    stock_only = [c for c in valid_clips if "norm_stock_16x9_" in os.path.basename(c) or "homebdinfo_live_clip_" in os.path.basename(c)]
-    idx = 0
-    while elapsed < safe_dur + 2.0:
-        clip = valid_clips[idx % len(valid_clips)]
-        timeline_clips.append(clip)
-        if stock_only and (idx % 2 == 1):
-            extra_stock = stock_only[(idx // 2) % len(stock_only)]
-            if extra_stock != clip:
-                timeline_clips.append(extra_stock)
-                p_st = subprocess.run(
-                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", extra_stock],
-                    capture_output=True, text=True
-                )
-                try:
-                    elapsed += max(2.0, float(p_st.stdout.strip()))
-                except Exception:
-                    elapsed += 6.0
-        probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip],
-            capture_output=True, text=True
-        )
-        try:
-            cdur = max(2.0, float(probe.stdout.strip()))
-        except Exception:
-            cdur = 7.0
-        elapsed += cdur
-        idx += 1
+    # Do not prepend a separate hook clip: the hook/narration segment is already
+    # represented in the ordered scene list. Prepending it shifted every card.
+    timeline_clips = list(valid_clips)
+    if not timeline_clips:
+        backdrop_motion_mp4 = os.path.join(work_dir, "base_backdrop_motion_16x9.mp4")
+        _encode_lightweight_motion_clip_16x9(base_bg_png, backdrop_motion_mp4, duration=safe_dur)
+        timeline_clips = [backdrop_motion_mp4]
 
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as cf:
         for cpath in timeline_clips:
             cf.write(f"file '{_escape_concat_path(cpath)}'\n")
 
+    # Trim excess visual duration or hold the final frame for any tiny timing gap.
     subprocess.run(
         [
             "ffmpeg", "-y", "-threads", "2",
             "-f", "concat", "-safe", "0", "-i", concat_list_path,
-            "-vf", f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={FPS},format=yuv420p",
+            "-vf", (
+                f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={FPS},format=yuv420p,"
+                f"tpad=stop_mode=clone:stop_duration={safe_dur:.3f}"
+            ),
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.2f}", base_mp4,
+            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.3f}", base_mp4,
         ],
         check=True,
     )
@@ -3865,9 +3846,9 @@ def _build_script_synchronized_visual_sequence(
 ) -> List[str]:
     """Build a visual sequence from the actual TTS timing segments.
 
-    Each generated scene represents a consecutive narration window. Stock clips
-    are assigned at most once; when no distinct stock clip remains, the scene is
-    rendered as a branded motion graphic instead of recycling unrelated footage.
+    Each generated scene represents a consecutive narration window. Cards use
+    topic-coloured motion graphics so unknown stock footage cannot contradict
+    the spoken information.
     """
     usable_segments = []
     for seg in (kinetic_segments or []):
@@ -3906,36 +3887,28 @@ def _build_script_synchronized_visual_sequence(
         groups.append((group_start or 0.0, group_end or 7.0, current))
 
     # Bound render cost while preserving broad coverage of the narration.
-    if len(groups) > 18:
-        stride = math.ceil(len(groups) / 18)
+    max_scene_count = 36
+    if len(groups) > max_scene_count:
+        stride = math.ceil(len(groups) / max_scene_count)
         compact = []
         for i in range(0, len(groups), stride):
             part = groups[i:i + stride]
             compact.append((part[0][0], part[-1][1], [t for _, _, ts in part for t in ts]))
         groups = compact
 
-    available_stock = [
-        c for c in (stock_clips or [])
-        if c and os.path.isfile(c) and os.path.getsize(c) > 1024
-    ]
-    used_stock = set()
+    # Stock search currently returns files without reliable per-clip semantic
+    # descriptions. Avoid placing unknown footage behind a specific spoken claim.
+    # Topic-coloured motion graphics are safer and keep the card/message aligned.
     result = []
     for idx, (start, end, texts) in enumerate(groups):
         focus = re.sub(r"\s+", " ", " ".join(texts)).strip()
         if len(focus) > 260:
             focus = focus[:257].rsplit(" ", 1)[0] + "…"
-        duration = max(4.0, min(max_scene_seconds, end - start))
+        duration = max(2.0, end - start)
 
-        # Sequential unique assignment is intentionally conservative: the code
-        # does not pretend a stock clip is a semantic match when no metadata
-        # describing its actual contents is available.
+        # Use a clean, topic-coloured graphic background rather than an
+        # unverified stock shot that could contradict the narration.
         bg = None
-        for candidate in available_stock:
-            if candidate not in used_stock:
-                bg = candidate
-                used_stock.add(candidate)
-                break
-
         scene = create_cinematic_scene_clip(
             title=title,
             focus_text=focus or title,
@@ -3944,15 +3917,20 @@ def _build_script_synchronized_visual_sequence(
             duration=duration,
             bg_footage_clip=bg,
         )
+        if not (scene and os.path.isfile(scene) and os.path.getsize(scene) > 1024):
+            # Retry once with a fresh graphic-only scene; never fall back to an
+            # unrelated stock clip for a narration-specific card.
+            scene = create_cinematic_scene_clip(
+                title=title,
+                focus_text=focus or title,
+                work_dir=work_dir,
+                scene_idx=220 + idx,
+                duration=duration,
+                bg_footage_clip=None,
+            )
         if scene and os.path.isfile(scene) and os.path.getsize(scene) > 1024:
             result.append(scene)
-        elif bg:
-            result.append(bg)
 
-    # Use remaining unique stock as short interstitials only after the
-    # narration-linked scenes; never cycle through the same source repeatedly.
-    if not result:
-        result = available_stock[:]
     return result
 
 def main():
@@ -4060,10 +4038,6 @@ def main():
 
             print(f"1. Generating natural voiceover & prosody for {tid}...")
             voice_wav, kinetic_segments = generate_natural_voiceover(cleaned_vo_script, work_dir)
-            clean_hook_vo = strip_visual_stage_directions(hook_txt)
-            if clean_hook_vo:
-                kinetic_segments.insert(0, {"text": clean_hook_vo, "start": 0.0, "end": min(HOOK_DURATION, 4.5), "is_hook": True})
-
             print("2. Building cinematic 16:9 scenes, footage, HomeBDinfo live screenshot & substantive key-point cards...")
             stock_clips = download_relevant_stock_clips(
                 keywords, work_dir, max_clips=18, title=clean_title_for_vo, script=cleaned_vo_script
@@ -4079,7 +4053,7 @@ def main():
                 stock_clips=stock_clips,
                 work_dir=work_dir,
                 fallback_script=cleaned_vo_script,
-                max_scene_seconds=13.0,
+                max_scene_seconds=10.5,
             )
 
             if not combined_clips:
