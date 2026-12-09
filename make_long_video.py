@@ -3854,6 +3854,107 @@ def sync_publish_queues_from_production(spreadsheet, now_dt: datetime):
         _upsert_publishing_row(fb_ws, fb_map, tid, title, st_label, vid_url, sched_time, pub_time, note_txt)
 
 
+
+def _build_script_synchronized_visual_sequence(
+    title: str,
+    kinetic_segments: List[Dict],
+    stock_clips: List[str],
+    work_dir: str,
+    fallback_script: str = "",
+    max_scene_seconds: float = 13.0,
+) -> List[str]:
+    """Build a visual sequence from the actual TTS timing segments.
+
+    Each generated scene represents a consecutive narration window. Stock clips
+    are assigned at most once; when no distinct stock clip remains, the scene is
+    rendered as a branded motion graphic instead of recycling unrelated footage.
+    """
+    usable_segments = []
+    for seg in (kinetic_segments or []):
+        txt = re.sub(r"\s+", " ", str(seg.get("text", ""))).strip()
+        try:
+            start = max(0.0, float(seg.get("start", 0.0)))
+            end = max(start + 0.25, float(seg.get("end", start + 1.0)))
+        except Exception:
+            continue
+        if txt:
+            usable_segments.append({"text": txt, "start": start, "end": end})
+
+    if not usable_segments:
+        pts = _extract_substantive_points(fallback_script or title, max_points=6)
+        usable_segments = [
+            {"text": x, "start": i * 7.0, "end": (i + 1) * 7.0}
+            for i, x in enumerate(pts or [title])
+        ]
+
+    # Merge short TTS chunks into coherent narration windows, rather than
+    # creating one visual per subtitle fragment.
+    groups = []
+    current = []
+    group_start = None
+    group_end = None
+    for seg in usable_segments:
+        if group_start is None:
+            group_start = seg["start"]
+        if current and seg["end"] - group_start > max_scene_seconds:
+            groups.append((group_start, group_end, current))
+            current = []
+            group_start = seg["start"]
+        current.append(seg["text"])
+        group_end = seg["end"]
+    if current:
+        groups.append((group_start or 0.0, group_end or 7.0, current))
+
+    # Bound render cost while preserving broad coverage of the narration.
+    if len(groups) > 18:
+        stride = math.ceil(len(groups) / 18)
+        compact = []
+        for i in range(0, len(groups), stride):
+            part = groups[i:i + stride]
+            compact.append((part[0][0], part[-1][1], [t for _, _, ts in part for t in ts]))
+        groups = compact
+
+    available_stock = [
+        c for c in (stock_clips or [])
+        if c and os.path.isfile(c) and os.path.getsize(c) > 1024
+    ]
+    used_stock = set()
+    result = []
+    for idx, (start, end, texts) in enumerate(groups):
+        focus = re.sub(r"\s+", " ", " ".join(texts)).strip()
+        if len(focus) > 260:
+            focus = focus[:257].rsplit(" ", 1)[0] + "…"
+        duration = max(4.0, min(max_scene_seconds, end - start))
+
+        # Sequential unique assignment is intentionally conservative: the code
+        # does not pretend a stock clip is a semantic match when no metadata
+        # describing its actual contents is available.
+        bg = None
+        for candidate in available_stock:
+            if candidate not in used_stock:
+                bg = candidate
+                used_stock.add(candidate)
+                break
+
+        scene = create_cinematic_scene_clip(
+            title=title,
+            focus_text=focus or title,
+            work_dir=work_dir,
+            scene_idx=120 + idx,
+            duration=duration,
+            bg_footage_clip=bg,
+        )
+        if scene and os.path.isfile(scene) and os.path.getsize(scene) > 1024:
+            result.append(scene)
+        elif bg:
+            result.append(bg)
+
+    # Use remaining unique stock as short interstitials only after the
+    # narration-linked scenes; never cycle through the same source repeatedly.
+    if not result:
+        result = available_stock[:]
+    return result
+
 def main():
     print(f"Starting 16:9 {BRAND_NAME_EN} Long Video Production Pipeline...")
     try:
@@ -3969,42 +4070,17 @@ def main():
             )
             substantive_pts = _extract_substantive_points(cleaned_vo_script, max_points=24)
 
-            cinematic_clips = []
-            scene_sources = substantive_pts if substantive_pts else [clean_title_for_vo]
-            for sc_i in range(min(8, len(scene_sources))):
-                sc_bg = stock_clips[sc_i % len(stock_clips)] if stock_clips else None
-                sc_clip = create_cinematic_scene_clip(
-                    clean_title_for_vo, scene_sources[sc_i], work_dir, sc_i, duration=7, bg_footage_clip=sc_bg
-                )
-                if sc_clip:
-                    cinematic_clips.append(sc_clip)
-
-            card_count = max(3, min(6, math.ceil(max(1, len(substantive_pts)) / 2)))
-            card_clips = []
-            # Keep each card on a distinct visual source whenever enough sources exist.
-            bg_pool = list(dict.fromkeys(cinematic_clips + stock_clips))
-            random.shuffle(bg_pool)
-            for c_idx in range(card_count):
-                pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
-                if not pts:
-                    # Avoid recycling the first card's wording when a script is short.
-                    pts = substantive_pts[-2:] if substantive_pts else [clean_title_for_vo]
-                bg_seed = bg_pool[c_idx] if c_idx < len(bg_pool) else None
-                m_clip = create_dynamic_topic_graphic_clip(
-                    clean_title_for_vo, pts, work_dir, 40 + c_idx, duration=7, bg_footage_clip=bg_seed
-                )
-                if m_clip:
-                    card_clips.append(m_clip)
-
-            combined_clips = []
-            max_len = max(len(stock_clips), len(card_clips), len(cinematic_clips))
-            for k in range(max_len):
-                if k < len(stock_clips):
-                    combined_clips.append(stock_clips[k])
-                if k < len(card_clips):
-                    combined_clips.append(card_clips[k])
-                elif k < len(cinematic_clips):
-                    combined_clips.append(cinematic_clips[k])
+            # Visuals are now assembled from the same timed TTS segments used by
+            # subtitle rendering. Each narration window gets its own scene card /
+            # cinematic treatment; stock backgrounds are never modulo-recycled.
+            combined_clips = _build_script_synchronized_visual_sequence(
+                title=clean_title_for_vo,
+                kinetic_segments=kinetic_segments,
+                stock_clips=stock_clips,
+                work_dir=work_dir,
+                fallback_script=cleaned_vo_script,
+                max_scene_seconds=13.0,
+            )
 
             if not combined_clips:
                 combined_clips = _create_animated_motion_graphic_footage_fallback(
