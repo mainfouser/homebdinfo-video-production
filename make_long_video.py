@@ -871,11 +871,13 @@ def generate_natural_voiceover(script: str, work_dir: str) -> Tuple[str, List[Di
         [
             "ffmpeg", "-y", "-threads", "2", "-i", raw_concat_wav,
             "-af", (
-                "highpass=f=80,"
-                "equalizer=f=180:t=q:w=1.2:g=1.4,"
-                "equalizer=f=3200:t=q:w=1.5:g=1.1,"
-                "acompressor=threshold=-18dB:ratio=2.0:attack=10:release=140,"
-                "loudnorm=I=-16:TP=-1.5:LRA=9"
+                "highpass=f=75,"
+                "equalizer=f=180:t=q:w=1.0:g=1.0,"
+                "equalizer=f=420:t=q:w=1.1:g=-0.7,"
+                "equalizer=f=2800:t=q:w=1.0:g=0.7,"
+                "equalizer=f=6500:t=q:w=1.2:g=-1.0,"
+                "acompressor=threshold=-20dB:ratio=1.6:attack=18:release=190:makeup=1.2,"
+                "loudnorm=I=-16:TP=-1.5:LRA=10"
             ),
             "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", final_voice_wav,
         ],
@@ -3144,7 +3146,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
             try:
                 url = (
                     f"https://pixabay.com/api/videos/?key={pixabay_key}"
-                    f"&q={requests.utils.quote(kw)}&order=relevant&per_page=6&safesearch=true"
+                    f"&q={requests.utils.quote(kw)}&order=popular&per_page=6&page={random.randint(1, 5)}&safesearch=true"
                 )
                 resp = requests.get(url, timeout=20).json()
                 hits = resp.get("hits", [])
@@ -3204,7 +3206,7 @@ def download_relevant_stock_clips(keywords: str, work_dir: str, max_clips: int =
             if len(downloaded) >= remaining_slots:
                 break
             try:
-                url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(kw)}&per_page=5&orientation=landscape"
+                url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(kw)}&per_page=5&page={random.randint(1, 8)}&orientation=landscape"
                 resp = requests.get(url, headers={"Authorization": pexels_key}, timeout=20).json()
                 for vitem in resp.get("videos", []) or []:
                     if len(downloaded) >= remaining_slots:
@@ -3979,13 +3981,15 @@ def main():
 
             card_count = max(3, min(6, math.ceil(max(1, len(substantive_pts)) / 2)))
             card_clips = []
-            bg_pool = cinematic_clips + stock_clips
+            # Keep each card on a distinct visual source whenever enough sources exist.
+            bg_pool = list(dict.fromkeys(cinematic_clips + stock_clips))
+            random.shuffle(bg_pool)
             for c_idx in range(card_count):
                 pts = substantive_pts[c_idx * 2 : c_idx * 2 + 2]
                 if not pts:
                     # Avoid recycling the first card's wording when a script is short.
                     pts = substantive_pts[-2:] if substantive_pts else [clean_title_for_vo]
-                bg_seed = bg_pool[c_idx % len(bg_pool)] if bg_pool else None
+                bg_seed = bg_pool[c_idx] if c_idx < len(bg_pool) else None
                 m_clip = create_dynamic_topic_graphic_clip(
                     clean_title_for_vo, pts, work_dir, 40 + c_idx, duration=7, bg_footage_clip=bg_seed
                 )
