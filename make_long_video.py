@@ -2790,90 +2790,121 @@ def create_cinematic_scene_clip(
     duration: int = 7,
     bg_footage_clip: Optional[str] = None,
 ) -> Optional[str]:
+    """Render a moving cinematic scene with a readable animated information card.
+
+    When relevant stock footage is available it remains moving behind the card;
+    otherwise a topic-coloured motion background is used. Existing call signature
+    is intentionally preserved for compatibility with the production pipeline.
+    """
     try:
-        scene_png = os.path.join(work_dir, f"cinematic_scene_{scene_idx}.png")
+        overlay_png = os.path.join(work_dir, f"cinematic_scene_overlay_{scene_idx}.png")
         scene_mp4 = os.path.join(work_dir, f"cinematic_scene_{scene_idx}.mp4")
+        safe_dur = max(0.75, float(duration))
 
         domain = _detect_topic_domain(title, focus_text, "")
         if domain == "land_law":
-            palettes = [
-                ((15, 23, 42), (20, 83, 45), (34, 197, 94)),
-                ((30, 41, 59), (120, 53, 15), (245, 158, 11)),
-                ((17, 24, 39), (30, 58, 138), (59, 130, 246)),
-            ]
+            palettes = [((15, 23, 42), (20, 83, 45), (34, 197, 94)), ((30, 41, 59), (120, 53, 15), (245, 158, 11))]
         elif domain == "health_family":
-            palettes = [
-                ((15, 23, 42), (13, 148, 136), (45, 212, 191)),
-                ((30, 41, 59), (157, 23, 77), (244, 114, 182)),
-            ]
+            palettes = [((15, 23, 42), (13, 148, 136), (45, 212, 191)), ((30, 41, 59), (157, 23, 77), (244, 114, 182))]
         elif domain == "finance_govt":
-            palettes = [
-                ((15, 23, 42), (30, 58, 138), (96, 165, 250)),
-                ((17, 24, 39), (20, 83, 45), (74, 222, 128)),
-            ]
+            palettes = [((15, 23, 42), (30, 58, 138), (96, 165, 250)), ((17, 24, 39), (20, 83, 45), (74, 222, 128))]
         else:
-            palettes = [
-                ((15, 23, 42), (30, 58, 138), (59, 130, 246)),
-                ((17, 24, 39), (20, 83, 45), (34, 197, 94)),
-                ((24, 24, 27), (120, 53, 15), (245, 158, 11)),
-                ((15, 23, 42), (88, 28, 135), (168, 85, 247)),
-            ]
+            palettes = [((15, 23, 42), (30, 58, 138), (59, 130, 246)), ((17, 24, 39), (20, 83, 45), (34, 197, 94)), ((24, 24, 27), (120, 53, 15), (245, 158, 11))]
         c_top, c_bot, c_acc = palettes[scene_idx % len(palettes)]
 
-        if bg_footage_clip and os.path.exists(bg_footage_clip):
-            base_img = _build_cinematic_backdrop_16x9(bg_footage_clip, work_dir)
-            dark_tint = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (15, 23, 42, 160))
-            img = Image.alpha_composite(base_img, dark_tint)
-            base_img.close()
-            dark_tint.close()
+        # Transparent overlay: cinematic glass panel, topic label, narration card.
+        card = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(card)
+        draw.rounded_rectangle([118, 118, VIDEO_WIDTH - 118, VIDEO_HEIGHT - 118], radius=38,
+                               outline=(255, 255, 255, 52), width=3)
+        draw.rounded_rectangle([145, 292, VIDEO_WIDTH - 145, 846], radius=38,
+                               fill=(5, 12, 27, 202), outline=(255, 255, 255, 70), width=2)
+        draw.rounded_rectangle([145, 292, 164, 846], radius=8, fill=(*c_acc, 255))
+
+        scene_tag = _shorten_card_point(title, max_words=9) or BRAND_NAME
+        bn_tag = find_font(BENGALI_FONT_PATHS, 27)
+        en_tag = find_font(LATIN_FONT_PATHS, 25)
+        tag_w = measure_mixed_text_width(draw, scene_tag, bn_tag, en_tag)
+        pill_w = min(VIDEO_WIDTH - 320, max(390, tag_w + 74))
+        pill_x = (VIDEO_WIDTH - pill_w) // 2
+        draw.rounded_rectangle([pill_x, 190, pill_x + pill_w, 250], radius=28,
+                               fill=(*c_acc, 238), outline=(255, 255, 255, 95), width=2)
+        render_mixed_text_line(draw, (VIDEO_WIDTH - tag_w) // 2, 204, scene_tag,
+                               bn_tag, en_tag, fill=(255, 255, 255, 255))
+
+        kicker = "এই অংশে যা জানবেন"
+        kicker_font = find_font(BENGALI_FONT_PATHS, 30)
+        draw.text((220, 350), kicker, font=kicker_font, fill=(*c_acc, 255), stroke_width=0)
+
+        bn_f = find_font(BENGALI_FONT_PATHS, 49)
+        en_f = find_font(LATIN_FONT_PATHS, 44)
+        clean_focus = re.sub(r"\s+", " ", str(focus_text or title)).strip()
+        if len(clean_focus) > 330:
+            clean_focus = clean_focus[:327].rsplit(" ", 1)[0] + "…"
+        lines = wrap_text_by_pixel(draw, clean_focus, bn_f, en_f, VIDEO_WIDTH - 500)[:5]
+        cur_y = 425
+        for line in lines:
+            render_two_tone_text_line(draw, 220, cur_y, line, bn_f, en_f,
+                                      base_fill=(255, 255, 255, 255),
+                                      stroke_width=1, stroke_fill=(0, 0, 0, 120))
+            cur_y += 72
+
+        footer_font = find_font(BENGALI_FONT_PATHS, 22)
+        draw.text((VIDEO_WIDTH - 500, 884), BRAND_NAME,
+                  font=footer_font, fill=(235, 245, 255, 220))
+        card.save(overlay_png, "PNG")
+        card.close()
+
+        if bg_footage_clip and os.path.isfile(bg_footage_clip) and os.path.getsize(bg_footage_clip) > 1024:
+            # Keep the stock footage moving. The card fades in over the scene.
+            vf = (
+                f"[0:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={FPS},"
+                f"eq=brightness=-0.10:contrast=1.10:saturation=1.08,"
+                f"drawbox=x=0:y=0:w=iw:h=ih:color=#07111F@0.28:t=fill[bg];"
+                f"[1:v]format=rgba,fade=t=in:st=0:d=0.55:alpha=1[card];"
+                f"[bg][card]overlay=x='-90*(1-min(t/0.55,1))':y=0:eval=frame:format=auto,"
+                f"drawbox=x=0:y=ih-8:w='iw*(t/{safe_dur:.3f})':h=8:color=#22C55E@0.95:t=fill,"
+                f"format=yuv420p[v]"
+            )
+            subprocess.run([
+                "ffmpeg", "-y", "-threads", "2", "-stream_loop", "-1", "-i", bg_footage_clip,
+                "-loop", "1", "-i", overlay_png, "-filter_complex", vf,
+                "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+                "-pix_fmt", "yuv420p", "-r", str(FPS), "-t", f"{safe_dur:.3f}", scene_mp4,
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            img = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (*c_top, 255))
-            draw = ImageDraw.Draw(img)
+            # Graphic-only fallback still has an animated camera move and card fade.
+            bg = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (*c_top, 255))
+            bgd = ImageDraw.Draw(bg)
             for y in range(0, VIDEO_HEIGHT, 4):
                 t = y / float(VIDEO_HEIGHT)
-                r = int(c_top[0] + (c_bot[0] - c_top[0]) * t)
-                g = int(c_top[1] + (c_bot[1] - c_top[1]) * t)
-                b = int(c_top[2] + (c_bot[2] - c_top[2]) * t)
-                draw.rectangle([0, y, VIDEO_WIDTH, y + 4], fill=(r, g, b, 255))
+                col = tuple(int(c_top[i] + (c_bot[i] - c_top[i]) * t) for i in range(3)) + (255,)
+                bgd.rectangle([0, y, VIDEO_WIDTH, y + 4], fill=col)
+            glow = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
+            gd = ImageDraw.Draw(glow)
+            ox = 360 if scene_idx % 2 == 0 else VIDEO_WIDTH - 360
+            gd.ellipse([ox - 500, 80, ox + 500, 1080], fill=(*c_acc, 70))
+            glow = glow.filter(ImageFilter.GaussianBlur(radius=55))
+            bg = Image.alpha_composite(bg, glow)
+            overlay = Image.open(overlay_png).convert("RGBA")
+            bg = Image.alpha_composite(bg, overlay)
+            bg_path = os.path.join(work_dir, f"cinematic_scene_bg_{scene_idx}.png")
+            bg.convert("RGB").save(bg_path, "PNG")
+            bg.close(); glow.close(); overlay.close()
+            _encode_lightweight_motion_clip_16x9(bg_path, scene_mp4, duration=safe_dur)
+            try:
+                os.remove(bg_path)
+            except Exception:
+                pass
 
-        glow = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
-        gdraw = ImageDraw.Draw(glow)
-        ox = 360 if scene_idx % 2 == 0 else VIDEO_WIDTH - 360
-        oy = 280 if (scene_idx // 2) % 2 == 0 else VIDEO_HEIGHT - 280
-        gdraw.ellipse([ox - 520, oy - 520, ox + 520, oy + 520], fill=(*c_acc, 85))
-        gdraw.rounded_rectangle([120, 140, VIDEO_WIDTH - 120, VIDEO_HEIGHT - 140], radius=30, outline=(255, 255, 255, 45), width=2)
-        glow = glow.filter(ImageFilter.GaussianBlur(radius=40))
-        img = Image.alpha_composite(img, glow)
-        draw = ImageDraw.Draw(img)
-
-        # The upper label identifies the actual video topic. The large text below
-        # is taken from this exact narration window, not from generic topic rules.
-        scene_tag = _shorten_card_point(title, max_words=8) or BRAND_NAME_BN
-        bn_tag = find_font(BENGALI_FONT_PATHS, 24)
-        en_tag = find_font(LATIN_FONT_PATHS, 24)
-        tw = measure_mixed_text_width(draw, scene_tag, bn_tag, en_tag)
-        pill_w = max(360, tw + 60)
-        draw.rounded_rectangle([(VIDEO_WIDTH - pill_w) // 2, 190, (VIDEO_WIDTH + pill_w) // 2, 240], radius=25, fill=(*c_acc, 230))
-        render_mixed_text_line(draw, (VIDEO_WIDTH - tw) // 2, 201, scene_tag, bn_tag, en_tag, fill=(255, 255, 255, 255))
-
-        bn_f = find_font(BENGALI_FONT_PATHS, 52)
-        en_f = find_font(LATIN_FONT_PATHS, 48)
-        f_lines = wrap_text_by_pixel(draw, _shorten_card_point(focus_text, max_words=16), bn_f, en_f, VIDEO_WIDTH - 340)[:3]
-        cur_y = 310
-        for fl in f_lines:
-            fw = measure_mixed_text_width(draw, fl, bn_f, en_f)
-            render_two_tone_text_line(draw, (VIDEO_WIDTH - fw) // 2, cur_y, fl, bn_f, en_f, base_fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(15, 23, 42, 200))
-            cur_y += 74
-
-        img.convert("RGB").save(scene_png, "PNG")
-        del img, glow, draw
-        gc.collect()
-
-        _encode_lightweight_motion_clip_16x9(scene_png, scene_mp4, duration=duration)
-        if os.path.exists(scene_png):
-            os.remove(scene_png)
-        return scene_mp4 if (os.path.exists(scene_mp4) and os.path.getsize(scene_mp4) > 1024) else None
-    except Exception:
+        try:
+            os.remove(overlay_png)
+        except Exception:
+            pass
+        return scene_mp4 if (os.path.isfile(scene_mp4) and os.path.getsize(scene_mp4) > 1024) else None
+    except Exception as exc:
+        print(f"Warning: cinematic card scene {scene_idx} failed: {exc}")
         return None
 
 
@@ -3844,11 +3875,10 @@ def _build_script_synchronized_visual_sequence(
     fallback_script: str = "",
     max_scene_seconds: float = 13.0,
 ) -> List[str]:
-    """Build a visual sequence from the actual TTS timing segments.
+    """Create narration-ordered animated cards over distinct moving footage.
 
-    Each generated scene represents a consecutive narration window. Cards use
-    topic-coloured motion graphics so unknown stock footage cannot contradict
-    the spoken information.
+    Timestamps come from the existing TTS segmenter (estimated at phrase level),
+    so this preserves its timing model without claiming word-level alignment.
     """
     usable_segments = []
     for seg in (kinetic_segments or []):
@@ -3862,53 +3892,71 @@ def _build_script_synchronized_visual_sequence(
             usable_segments.append({"text": txt, "start": start, "end": end})
 
     if not usable_segments:
-        pts = _extract_substantive_points(fallback_script or title, max_points=6)
+        pts = _extract_substantive_points(fallback_script or title, max_points=8)
         usable_segments = [
-            {"text": x, "start": i * 7.0, "end": (i + 1) * 7.0}
-            for i, x in enumerate(pts or [title])
+            {"text": point, "start": i * 6.0, "end": (i + 1) * 6.0}
+            for i, point in enumerate(pts or [title])
         ]
 
-    # Merge short TTS chunks into coherent narration windows, rather than
-    # creating one visual per subtitle fragment.
     groups = []
-    current = []
+    current_texts = []
     group_start = None
     group_end = None
     for seg in usable_segments:
         if group_start is None:
             group_start = seg["start"]
-        if current and seg["end"] - group_start > max_scene_seconds:
-            groups.append((group_start, group_end, current))
-            current = []
+        # Split at sentence boundaries when possible, while keeping a practical
+        # maximum scene duration and avoiding tiny subtitle-fragment cards.
+        elapsed = seg["end"] - group_start
+        sentence_end = bool(re.search(r"[.!?।]$", seg["text"]))
+        if current_texts and elapsed > max_scene_seconds and sentence_end:
+            groups.append((group_start, group_end, current_texts))
+            current_texts = []
             group_start = seg["start"]
-        current.append(seg["text"])
+        current_texts.append(seg["text"])
         group_end = seg["end"]
-    if current:
-        groups.append((group_start or 0.0, group_end or 7.0, current))
+        if elapsed >= max_scene_seconds * 1.35:
+            groups.append((group_start, group_end, current_texts))
+            current_texts = []
+            group_start = None
+            group_end = None
+    if current_texts:
+        groups.append((group_start or 0.0, group_end or (group_start or 0.0) + 5.0, current_texts))
 
-    # Bound render cost while preserving broad coverage of the narration.
-    max_scene_count = 36
+    # At most 40 visual changes for manageable render time. Merge adjacent
+    # windows instead of dropping narration coverage.
+    max_scene_count = 40
     if len(groups) > max_scene_count:
         stride = math.ceil(len(groups) / max_scene_count)
-        compact = []
-        for i in range(0, len(groups), stride):
-            part = groups[i:i + stride]
-            compact.append((part[0][0], part[-1][1], [t for _, _, ts in part for t in ts]))
-        groups = compact
+        groups = [
+            (part[0][0], part[-1][1], [txt for _, _, texts in part for txt in texts])
+            for i in range(0, len(groups), stride)
+            for part in [groups[i:i + stride]]
+        ]
 
-    # Stock search currently returns files without reliable per-clip semantic
-    # descriptions. Avoid placing unknown footage behind a specific spoken claim.
-    # Topic-coloured motion graphics are safer and keep the card/message aligned.
+    # The first downloaded clip is the HomeBDInfo site capture, not generic
+    # narration footage. Exclude it from unrelated claims; use only stock clips.
+    usable_stock = []
+    seen_paths = set()
+    for clip in stock_clips or []:
+        if not clip or not os.path.isfile(clip) or os.path.getsize(clip) <= 1024:
+            continue
+        base = os.path.basename(clip).lower()
+        if "_90" in base or "cinematic_scene" in base:
+            continue
+        if clip not in seen_paths:
+            usable_stock.append(clip)
+            seen_paths.add(clip)
+
     result = []
     for idx, (start, end, texts) in enumerate(groups):
         focus = re.sub(r"\s+", " ", " ".join(texts)).strip()
-        if len(focus) > 260:
-            focus = focus[:257].rsplit(" ", 1)[0] + "…"
-        duration = max(2.0, end - start)
-
-        # Use a clean, topic-coloured graphic background rather than an
-        # unverified stock shot that could contradict the narration.
-        bg = None
+        if len(focus) > 330:
+            focus = focus[:327].rsplit(" ", 1)[0] + "…"
+        # Avoid the previous 2-second minimum, which accumulated drift for short
+        # phrase groups. The source TTS timing itself remains phrase-estimated.
+        duration = max(0.75, float(end) - float(start))
+        bg = usable_stock[idx] if idx < len(usable_stock) else None
         scene = create_cinematic_scene_clip(
             title=title,
             focus_text=focus or title,
@@ -3918,8 +3966,6 @@ def _build_script_synchronized_visual_sequence(
             bg_footage_clip=bg,
         )
         if not (scene and os.path.isfile(scene) and os.path.getsize(scene) > 1024):
-            # Retry once with a fresh graphic-only scene; never fall back to an
-            # unrelated stock clip for a narration-specific card.
             scene = create_cinematic_scene_clip(
                 title=title,
                 focus_text=focus or title,
@@ -3930,8 +3976,8 @@ def _build_script_synchronized_visual_sequence(
             )
         if scene and os.path.isfile(scene) and os.path.getsize(scene) > 1024:
             result.append(scene)
-
     return result
+
 
 def main():
     print(f"Starting 16:9 {BRAND_NAME_EN} Long Video Production Pipeline...")
@@ -4038,7 +4084,7 @@ def main():
 
             print(f"1. Generating natural voiceover & prosody for {tid}...")
             voice_wav, kinetic_segments = generate_natural_voiceover(cleaned_vo_script, work_dir)
-            print("2. Building cinematic 16:9 scenes, footage, HomeBDinfo live screenshot & substantive key-point cards...")
+            print("2. Building narration-led animated information cards with cinematic stock-footage scenes...")
             stock_clips = download_relevant_stock_clips(
                 keywords, work_dir, max_clips=18, title=clean_title_for_vo, script=cleaned_vo_script
             )
@@ -4047,6 +4093,8 @@ def main():
             # Visuals are now assembled from the same timed TTS segments used by
             # subtitle rendering. Each narration window gets its own scene card /
             # cinematic treatment; stock backgrounds are never modulo-recycled.
+            print(f"   • Downloaded visual assets: {len(stock_clips)} (including any site capture/fallbacks)")
+            print(f"   • Narration timing segments: {len(kinetic_segments)}")
             combined_clips = _build_script_synchronized_visual_sequence(
                 title=clean_title_for_vo,
                 kinetic_segments=kinetic_segments,
