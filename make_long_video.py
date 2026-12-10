@@ -45,6 +45,9 @@ BRAND_NAME_EN = "HomeBDinfo"
 BGM_FILE = "bgm.mp3"
 LOGO_FILE = "logo.png"
 
+# Raw topic-matched footage reserved for the opening hook (set per video in main()).
+HOOK_FOOTAGE_CLIP = ""
+
 BGM_VOICE_VOLUME = 0.28
 BGM_OUTRO_VOLUME = 0.38
 
@@ -1445,10 +1448,35 @@ def create_hook_banner_clip(
     os.makedirs(hook_frames_dir, exist_ok=True)
 
     bg = _build_cinematic_backdrop_16x9(seed_clip, work_dir)
-    scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (15, 23, 42, 68))
+    scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (8, 15, 30, 92))
     backdrop = Image.alpha_composite(bg, scrim)
     bg.close()
     scrim.close()
+
+    # Decode topic-matched raw footage into moving frames for the opening hook.
+    hook_bg_dir = os.path.join(work_dir, "hook_bg_frames")
+    os.makedirs(hook_bg_dir, exist_ok=True)
+    hook_bg_pattern = os.path.join(hook_bg_dir, "bg_%04d.png")
+    hook_bg_count = 0
+    if seed_clip and os.path.isfile(seed_clip) and os.path.getsize(seed_clip) > 1024:
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-threads", "2", "-i", seed_clip,
+                    "-vf",
+                    f"scale={int(VIDEO_WIDTH*1.12)}:{int(VIDEO_HEIGHT*1.12)}:force_original_aspect_ratio=increase,"
+                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps=15,eq=contrast=1.08:saturation=1.12",
+                    "-an", "-t", f"{safe_dur:.2f}", hook_bg_pattern,
+                ],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            hook_bg_count = sum(
+                1 for fn in os.listdir(hook_bg_dir)
+                if fn.lower().endswith(".png") and fn.startswith("bg_")
+            )
+        except Exception as exc:
+            print(f"Hook footage decode warning; using fallback backdrop: {exc}")
+            hook_bg_count = 0
 
     clean_title = re.sub(
         r"^(?:বিশেষ\s*প্রতিবেদন|মূল\s*পয়েন্ট|পয়েন্ট|হুক|ইন্ট্রো)\s*[:\-–—•|]*\s*",
@@ -1508,7 +1536,18 @@ def create_hook_banner_clip(
         e_hook = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.32) / 0.45)))
         pulse = 0.5 + 0.5 * math.sin(2.0 * math.pi * t_sec * 1.4)
 
-        frame = backdrop.copy()
+        bg_frame_path = os.path.join(hook_bg_dir, f"bg_{f_idx + 1:04d}.png")
+        if hook_bg_count and os.path.isfile(bg_frame_path):
+            try:
+                moving_bg = Image.open(bg_frame_path).convert("RGBA")
+                moving_scrim = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (8, 15, 30, 92))
+                frame = Image.alpha_composite(moving_bg, moving_scrim)
+                moving_bg.close()
+                moving_scrim.close()
+            except Exception:
+                frame = backdrop.copy()
+        else:
+            frame = backdrop.copy()
         y_shift = int((1.0 - e_card) * 28)
         frame = _draw_soft_drop_shadow(frame, card_x0, card_y0 + y_shift, card_x1, card_y1 + y_shift, radius=34, offset_y=14, shadow_alpha=54)
         draw = ImageDraw.Draw(frame)
@@ -1570,6 +1609,18 @@ def create_hook_banner_clip(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+    for fn in os.listdir(hook_bg_dir):
+        fp = os.path.join(hook_bg_dir, fn)
+        if os.path.isfile(fp):
+            try:
+                os.remove(fp)
+            except Exception:
+                pass
+    try:
+        os.rmdir(hook_bg_dir)
+    except Exception:
+        pass
 
     for fn in os.listdir(hook_frames_dir):
         fp = os.path.join(hook_frames_dir, fn)
@@ -2832,17 +2883,15 @@ def create_cinematic_scene_clip(
         render_mixed_text_line(draw, (VIDEO_WIDTH - tag_w) // 2, 204, scene_tag,
                                bn_tag, en_tag, fill=(255, 255, 255, 255))
 
-        kicker = "এই অংশে যা জানবেন"
-        kicker_font = find_font(BENGALI_FONT_PATHS, 30)
-        draw.text((220, 350), kicker, font=kicker_font, fill=(*c_acc, 255), stroke_width=0)
-
+        # Generic section kicker removed; lead with the actual topic text.
         bn_f = find_font(BENGALI_FONT_PATHS, 49)
         en_f = find_font(LATIN_FONT_PATHS, 44)
-        clean_focus = re.sub(r"\s+", " ", str(focus_text or title)).strip()
+        clean_focus = re.sub(r"\\s+", " ", str(focus_text or title)).strip()
         if len(clean_focus) > 330:
             clean_focus = clean_focus[:327].rsplit(" ", 1)[0] + "…"
         lines = wrap_text_by_pixel(draw, clean_focus, bn_f, en_f, VIDEO_WIDTH - 500)[:5]
-        cur_y = 425
+        text_block_h = len(lines) * 72
+        cur_y = max(350, 569 - text_block_h // 2)
         for line in lines:
             render_two_tone_text_line(draw, 220, cur_y, line, bn_f, en_f,
                                       base_fill=(255, 255, 255, 255),
@@ -3453,8 +3502,8 @@ def _build_base_visual_layer(
             min_count=4,
         )
 
-    # Do not prepend a separate hook clip: the hook/narration segment is already
-    # represented in the ordered scene list. Prepending it shifted every card.
+    # Keep narration-synchronized visuals at t=0; overlay the hook only during
+    # the opening seconds so later information cards do not drift.
     timeline_clips = list(valid_clips)
     if not timeline_clips:
         backdrop_motion_mp4 = os.path.join(work_dir, "base_backdrop_motion_16x9.mp4")
@@ -3462,6 +3511,7 @@ def _build_base_visual_layer(
         timeline_clips = [backdrop_motion_mp4]
 
     concat_list_path = os.path.join(work_dir, "visual_timeline_concat.txt")
+    timeline_mp4 = os.path.join(work_dir, "visual_timeline_without_hook.mp4")
     with open(concat_list_path, "w", encoding="utf-8") as cf:
         for cpath in timeline_clips:
             cf.write(f"file '{_escape_concat_path(cpath)}'\n")
@@ -3477,10 +3527,27 @@ def _build_base_visual_layer(
                 f"tpad=stop_mode=clone:stop_duration={safe_dur:.3f}"
             ),
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.3f}", base_mp4,
+            "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.3f}", timeline_mp4,
         ],
         check=True,
     )
+
+    if hook_mp4 and os.path.isfile(hook_mp4) and os.path.getsize(hook_mp4) > 1024:
+        hook_overlay_dur = min(HOOK_DURATION, safe_dur)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-threads", "2",
+                "-i", timeline_mp4, "-i", hook_mp4,
+                "-filter_complex",
+                f"[0:v][1:v]overlay=0:0:enable='between(t,0,{hook_overlay_dur:.3f})':eof_action=pass,"
+                f"format=yuv420p[v]",
+                "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "20", "-pix_fmt", "yuv420p", "-t", f"{safe_dur:.3f}", base_mp4,
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    else:
+        os.replace(timeline_mp4, base_mp4)
 
 
 def _select_bgm_track(title: str, script_text: str, work_dir: str) -> str:
@@ -3605,6 +3672,12 @@ def build_final_long_video(
     total_duration = voice_dur + OUTRO_DURATION
 
     seed_clip = visual_clips[0] if visual_clips else None
+    hook_seed_clip = (
+        HOOK_FOOTAGE_CLIP
+        if HOOK_FOOTAGE_CLIP and os.path.isfile(HOOK_FOOTAGE_CLIP)
+        and os.path.getsize(HOOK_FOOTAGE_CLIP) > 1024
+        else seed_clip
+    )
     substantive_pts = _extract_substantive_points(script_text, max_points=8)
     actionable_pts = [
         p for p in substantive_pts
@@ -3619,7 +3692,7 @@ def build_final_long_video(
     else:
         hook_line = "সঠিক নিয়ম ও ধাপ না জানলে বড় ঝুঁকি বা ক্ষতি হতে পারে"
     hook_mp4 = os.path.join(work_dir, "hook_banner_16x9.mp4")
-    create_hook_banner_clip(title, hook_line, seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
+    create_hook_banner_clip(title, hook_line, hook_seed_clip, hook_mp4, work_dir, duration=min(HOOK_DURATION, voice_dur))
 
     watermark_png = os.path.join(work_dir, "watermark_pill_16x9.png")
     outro_mp4 = os.path.join(work_dir, "outro_animated_16x9.mp4")
@@ -4095,6 +4168,18 @@ def main():
             # no voiceover subtitle strip is rendered over the finished video.
             print(f"   • Downloaded visual assets: {len(stock_clips)} (including any site capture/fallbacks)")
             print(f"   • Narration timing segments: {len(kinetic_segments)}")
+            global HOOK_FOOTAGE_CLIP
+            HOOK_FOOTAGE_CLIP = ""
+            for raw_clip in (stock_clips or []):
+                if not raw_clip or not os.path.isfile(raw_clip) or os.path.getsize(raw_clip) <= 1024:
+                    continue
+                raw_name = os.path.basename(raw_clip).lower()
+                if "_90" in raw_name or "cinematic_scene" in raw_name:
+                    continue
+                HOOK_FOOTAGE_CLIP = raw_clip
+                print(f"   • Cinematic opening footage selected: {raw_name}")
+                break
+
             combined_clips = _build_script_synchronized_visual_sequence(
                 title=clean_title_for_vo,
                 kinetic_segments=kinetic_segments,
