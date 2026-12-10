@@ -48,8 +48,8 @@ LOGO_FILE = "logo.png"
 # Raw topic-matched footage reserved for the opening hook (set per video in main()).
 HOOK_FOOTAGE_CLIP = ""
 
-BGM_VOICE_VOLUME = 0.28
-BGM_OUTRO_VOLUME = 0.38
+BGM_VOICE_VOLUME = 0.40
+BGM_OUTRO_VOLUME = 0.52
 
 VIDEO_WIDTH = 1920
 VIDEO_HEIGHT = 1080
@@ -2624,10 +2624,10 @@ def create_dynamic_topic_graphic_clip(
         for f_i in range(n_frames):
             t_sec = f_i / float(anim_fps)
             prog = min(1.0, max(0.0, t_sec / max(0.5, float(safe_dur))))
-            e_panel = _smooth_ease_out(min(1.0, t_sec / 0.35))
-            e_head = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.12) / 0.35)))
-            e_pt1 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.28) / 0.38)))
-            e_pt2 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.50) / 0.38)))
+            e_panel = _smooth_ease_out(min(1.0, t_sec / 0.70))
+            e_head = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.18) / 0.52)))
+            e_pt1 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.42) / 0.52)))
+            e_pt2 = _smooth_ease_out(max(0.0, min(1.0, (t_sec - 0.82) / 0.52)))
             pt_eases = [e_pt1, e_pt2]
 
             orb_drift = int(18 * math.sin(2.0 * math.pi * t_sec * 0.45))
@@ -2641,7 +2641,7 @@ def create_dynamic_topic_graphic_clip(
             orb_layer.close()
 
             pip_im = pip_frames[f_i % len(pip_frames)] if pip_frames else None
-            y_off = int((1.0 - e_panel) * 24)
+            y_off = int((1.0 - e_panel) * 76)
 
             if layout_mode == 0:
                 fx0, fy0, fx1, fy1 = 96, 170 + y_off, 736, VIDEO_HEIGHT - 170 + y_off
@@ -2682,7 +2682,7 @@ def create_dynamic_topic_graphic_clip(
 
                 for idx_p, pt in enumerate(valid_pts):
                     ep = pt_eases[idx_p % len(pt_eases)]
-                    slide_x = int((1.0 - ep) * 28)
+                    slide_x = int((1.0 - ep) * 64)
                     plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 135)[:2]
                     _draw_green_checkmark(draw, cx0 + 58 + slide_x, cur_y + 22, size=18)
                     for pl in plines:
@@ -2706,7 +2706,7 @@ def create_dynamic_topic_graphic_clip(
                 cur_y += 22
                 for idx_p, pt in enumerate(valid_pts):
                     ep = pt_eases[idx_p % len(pt_eases)]
-                    slide_x = int((1.0 - ep) * 24)
+                    slide_x = int((1.0 - ep) * 58)
                     plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, text_col_max_w - 60)[:2]
                     _draw_green_checkmark(draw, cx0 + 78 + slide_x, cur_y + 22, size=18)
                     for pl in plines:
@@ -2755,7 +2755,7 @@ def create_dynamic_topic_graphic_clip(
                 cur_y += 14
                 for idx_p, pt in enumerate(valid_pts):
                     ep = pt_eases[idx_p % len(pt_eases)]
-                    slide_x = int((1.0 - ep) * 24)
+                    slide_x = int((1.0 - ep) * 58)
                     plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, (cx1 - cx0) - 180)[:2]
                     _draw_green_checkmark(draw, cx0 + 76 + slide_x, cur_y + 22, size=18)
                     for pl in plines:
@@ -2778,7 +2778,7 @@ def create_dynamic_topic_graphic_clip(
                 cur_y += 18
                 for idx_p, pt in enumerate(valid_pts):
                     ep = pt_eases[idx_p % len(pt_eases)]
-                    slide_x = int((1.0 - ep) * 24)
+                    slide_x = int((1.0 - ep) * 58)
                     plines = wrap_text_by_pixel(draw, pt, bn_pt, en_pt, left_w - 50)[:2]
                     _draw_green_checkmark(draw, cx0 + 62 + slide_x, cur_y + 22, size=18)
                     for pl in plines:
@@ -3761,15 +3761,15 @@ def build_final_long_video(
         # Keep the music clearly below narration; sidechain compression ducks it further on speech.
         # Previous mix reduced music twice (low volume + 0.45 amix weight),
         # making it nearly inaudible. Keep a clear but speech-safe bed now.
-        body_vol = min(0.30, max(0.22, BGM_VOICE_VOLUME * 0.90)) if using_external_bgm else 0.25
-        outro_vol = min(0.44, max(0.32, BGM_OUTRO_VOLUME * 0.90)) if using_external_bgm else 0.36
+        body_vol = min(0.40, max(0.34, BGM_VOICE_VOLUME * 0.95)) if using_external_bgm else 0.32
+        outro_vol = min(0.54, max(0.46, BGM_OUTRO_VOLUME * 0.95)) if using_external_bgm else 0.44
         f_parts.extend([
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim=0:{voice_dur:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=2800,volume={body_vol:.3f},afade=t=in:st=0:d=0.5[bgm_body]",
             f"[{bgm_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,atrim={voice_dur:.2f}:{total_duration:.2f},asetpts=PTS-STARTPTS,highpass=f=110,lowpass=f=3000,volume={outro_vol:.3f},afade=t=out:st={outro_fade_out_start:.2f}:d=0.9[bgm_outro]",
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=pad_dur={OUTRO_DURATION:.2f},asplit=2[v_voice_mix][v_voice_sc]",
-            f"[bgm_body][v_voice_sc]sidechaincompress=threshold=0.025:ratio=8:attack=18:release=320[bgm_body_ducked]",
+            f"[bgm_body][v_voice_sc]sidechaincompress=threshold=0.040:ratio=4:attack=18:release=420[bgm_body_ducked]",
             f"[bgm_body_ducked][bgm_outro]concat=n=2:v=0:a=1[bgm_clean]",
-            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.70':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
+            f"[v_voice_mix][bgm_clean]amix=inputs=2:duration=first:weights='1.0 0.95':dropout_transition=0:normalize=0,alimiter=limit=0.95[a_final]",
         ])
     else:
         f_parts.append(f"[1:a]apad=pad_dur={OUTRO_DURATION:.2f}[a_final]")
