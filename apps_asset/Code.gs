@@ -1550,38 +1550,79 @@ function hbiCreateBloggerDraftForApprovalRow_(approvalRow) {
    13. VIDEO CONTENT ENGINE (8-12 MIN TTS & PRODUCTION)
 ========================================================= */
 
+function hbiVideoTopicIsDuplicate_(topic, keyword, candidates, threshold) {
+  const target = String(topic || "") + " " + String(keyword || "");
+  const limit = Number(threshold || 0.68);
+  return (candidates || []).some(item => {
+    const candidate = String(item.topic || "") + " " + String(item.keyword || "");
+    return candidate.trim() && hbiTopicSimilarity_(target, candidate) >= limit;
+  });
+}
+
 function generateVideoTopics(silent) {
   const startMs = Date.now();
   try {
-    const articleTopics = hbiRows_("Topic Bank").slice(-120).map(r => ({ topic: r[1], keyword: r[2] }));
-    const existingVideo = hbiRows_("Video Topic Bank").slice(-200).map(r => ({ topic: r[1], keyword: r[2] }));
+    const articleTopics = hbiRows_("Topic Bank").slice(-350).map(r => ({ topic: r[1], keyword: r[2] }));
+    const existingVideoRows = hbiRows_("Video Topic Bank");
+    const existingVideo = existingVideoRows.map(r => ({ topic: r[1], keyword: r[2] }));
+    const existingScripts = hbiRows_("Video Script").map(r => ({ topic: r[1], keyword: r[6] }));
+    const inventoryTitles = hbiRows_("Blogger Inventory").map(r => ({ topic: r[1], keyword: "" }));
+    const history = existingVideo.concat(existingScripts, inventoryTitles);
+
     const prompt = `
-Suggest ${HBI_CONFIG.VIDEO_TOPIC_BATCH_SIZE} original Bengali video topics for 16:9 YouTube long videos (8-12 minutes).
+You are the senior editorial planner for HomeBDInfo.com, a Bangladesh-focused Bengali information website.
+Create exactly ${HBI_CONFIG.VIDEO_TOPIC_BATCH_SIZE} DISTINCT, useful long-video ideas for 8-12 minute 16:9 YouTube reports.
+AUDIENCE: Bangladesh residents and Bangladeshi expatriates.
+SITE SCOPE: NID and identity services; government e-services (birth registration, e-TIN, passport, driving licence, trade licence); banking and personal finance; law and citizen rights; health information; earning and freelancing; career and education; technology and digital safety; business; land records, mutation and land tax; Islam; lifestyle; agriculture.
+STRICT NICHE RULES:
+- Every idea must directly help a Bangladeshi viewer solve a real information problem within the site scope above.
+- Do not suggest entertainment, celebrity, gossip, gaming, generic motivation, unrelated world news, crypto speculation, or topics outside the website's categories.
+- Prefer a precise question, service process, common mistake, eligibility/requirement, document checklist, safety issue, or practical decision.
+- Each idea must have a meaningfully different viewer problem and editorial angle, not just a rewritten title.
+- Never invent government fees, deadlines, rules, or policy changes; use evergreen guidance unless verifiable current information is available.
+- Choose one exact category from the approved list.
 ${hbiCategoryPrompt_()}
 Return JSON only:
 {"videos":[{"topic":"","primary_keyword":"","category":"EXACT APPROVED BLOGGER LABEL","viewer_problem":"","hook_angle":"","priority":"High/Medium/Low","source":"AI Editorial"}]}
-Existing topics: ${JSON.stringify(articleTopics)}
+Previously used video topics, scripts and published site titles (do not repeat or closely paraphrase):
+${JSON.stringify(history.slice(-650))}
+Recent article-topic ideas for research only; do not copy them as video titles unless the video angle is substantially different:
+${JSON.stringify(articleTopics.slice(-250))}
 `;
-    const ai = hbiGeminiJSON_(prompt, "Generate Video Topics", false, startMs);
+    const ai = hbiGeminiJSON_(prompt, "Generate Unique HomeBDInfo Video Topics", false, startMs);
     const list = Array.isArray(ai.videos) ? ai.videos : [];
     const rows = [];
+    const seen = history.slice();
+    let rejectedDuplicate = 0;
+    let rejectedCategory = 0;
+
     list.forEach(v => {
+      const topic = String(v.topic || "").trim();
+      const keyword = String(v.primary_keyword || "").trim();
       const category = hbiResolveBloggerLabel_(v.category);
-      if (!v.topic || !v.primary_keyword || !category) return;
+      if (!topic || !keyword) return;
+      if (!category) { rejectedCategory++; return; }
+      if (hbiVideoTopicIsDuplicate_(topic, keyword, seen, 0.66)) {
+        rejectedDuplicate++;
+        return;
+      }
+      seen.push({ topic: topic, keyword: keyword });
       rows.push([
         "VID-" + Utilities.getUuid().slice(0, 10).toUpperCase(),
-        v.topic, v.primary_keyword, category, v.viewer_problem || "",
-        v.hook_angle || "", v.priority || "Medium", v.source || "AI Editorial",
-        "New", hbiDate_(), ""
+        topic, keyword, category, String(v.viewer_problem || "").trim(),
+        String(v.hook_angle || "").trim(), v.priority || "Medium",
+        v.source || "AI Editorial", "New", hbiDate_(), ""
       ]);
     });
+
     if (rows.length) {
       const sh = hbiSheet_("Video Topic Bank");
       sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
     }
     hbiRefreshDashboard_();
-    if (!silent) hbiToast_("New video topics added: " + rows.length);
-    return true;
+    hbiLog_("generateVideoTopics", "Added " + rows.length + " unique videos; duplicate rejected: " + rejectedDuplicate + "; invalid category rejected: " + rejectedCategory, "SUCCESS");
+    if (!silent) hbiToast_("New unique HomeBDInfo video topics added: " + rows.length);
+    return rows.length > 0;
   } catch (e) {
     hbiError_("generateVideoTopics", e);
     return false;
@@ -1889,10 +1930,24 @@ function hbiAutomationStage3() {
 }
 
 function hbiAutomationStage4() {
-  generateVideoTopics(true);
-  hbiRefreshDashboard_();
-  hbiLog_("Automation Stage 4", "Completed Video Topics & Refreshed Dashboard", "SUCCESS");
-  return true;
+  try {
+    // Create a fresh, niche-relevant topic batch, then immediately prepare
+    // exactly one unused script for the scheduled GitHub production workflow.
+    generateVideoTopics(true);
+    const scriptRes = generateVideoScript();
+    if (scriptRes && scriptRes.topicId) {
+      const queued = prepareVideoProductionQueue(scriptRes.topicId);
+      if (!queued) throw new Error("New video script was created but could not be added to Video Production queue: " + scriptRes.topicId);
+      hbiLog_("Automation Stage 4", "Prepared one new unique video: " + scriptRes.topicId + " (" + scriptRes.title + "). GitHub scheduled workflow will produce it.", "SUCCESS");
+    } else {
+      hbiLog_("Automation Stage 4", "No unused video topic was available; no old topic was reused.", "WARNING");
+    }
+    hbiRefreshDashboard_();
+    return true;
+  } catch (e) {
+    hbiError_("hbiAutomationStage4", e);
+    return false;
+  }
 }
 
 function installDailyAutomation() {
