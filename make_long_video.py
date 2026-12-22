@@ -4117,23 +4117,26 @@ def main():
         if existing_prod:
             _, p_row = existing_prod
             p_status = str(p_row[pmap.get("Production Status", 2)] if len(p_row) > 2 else "").strip().upper()
-            if p_status != "REJECTED":
-                is_regen = (p_status == "REGENERATE_REQUESTED")
-                candidates.append((idx + 2, r, is_regen))
+
+            # A topic already generated is never picked again by the scheduled
+            # workflow. Only an explicit Telegram regeneration request may
+            # re-enter the production queue.
+            if p_status == "REGENERATE_REQUESTED":
+                candidates.append((idx + 2, r, True))
+            else:
+                print(f"⏭️ Skipping {tid}: existing Production Status is '{p_status or 'EMPTY'}'.")
         else:
             candidates.append((idx + 2, r, False))
 
     if not candidates:
         if TOPIC_ID:
             raise RuntimeError(
-                f"Requested TOPIC_ID '{TOPIC_ID}' was not found as an eligible row in Video Script. "
-                "No fallback topic was selected; verify the exact Topic ID and Production Status."
+                f"Requested TOPIC_ID '{TOPIC_ID}' was not found as a new or explicitly regenerated row. "
+                "Pending/approved/rejected topics are not regenerated automatically."
             )
-        if len(script_rows) > 1:
-            last_idx = len(script_rows) - 1
-            candidates = [(last_idx + 1, script_rows[last_idx], False)]
-        else:
-            raise RuntimeError("Video Script sheet has no data rows to process.")
+        print("ℹ️ No new or explicitly requested regeneration topics are waiting. Nothing will be rebuilt.")
+        sync_publish_queues_from_production(spreadsheet, datetime.now())
+        return
 
     generated_count = 0
     for _, s_row, is_regen in candidates[:MAX_VIDEOS]:
