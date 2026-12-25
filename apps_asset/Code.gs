@@ -1438,8 +1438,9 @@ function generateArticleDraft() {
     const topicId = String(target[0] || "").trim();
     const briefTitle = String(target[1] || "").trim();
 
+    hbiRefreshBloggerInventorySilent_(startMs);
     const liveInternalPosts = hbiRows_("Blogger Inventory")
-      .filter(r => String(r[6] || "").trim().toUpperCase() === "LIVE" && String(r[3] || "").trim() && /^https?:\\/\\//i.test(String(r[2] || "").trim()))
+      .filter(r => String(r[6] || "").trim().toUpperCase() === "LIVE" && String(r[3] || "").trim() && /^https?:\/\//i.test(String(r[2] || "").trim()))
       .map(r => ({ title: String(r[1] || ""), url: String(r[2] || ""), labels: String(r[5] || "") }))
       .slice(0, 250);
 
