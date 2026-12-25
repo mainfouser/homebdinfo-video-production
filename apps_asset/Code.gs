@@ -1898,7 +1898,7 @@ function hbiHandleTelegramArticleEditMessage_(message,chat,rawText,msgId) {
   if(text.toLowerCase()==="/cancel"){hbiClearTelegramArticleEdit_(chat);hbiSendTelegramText_(chat,"Article edit বাতিল হয়েছে।",msgId);return true;}
   if(text.toLowerCase()==="/done"){hbiFinalizeTelegramArticleEdit_(chat,state,msgId);return true;}
   const n=Math.max(0,Number(state.chunkCount||0));
-  if(n>=100||String(rawText).length>3900){hbiSendTelegramText_(chat,"সর্বোচ্চ ১০০টি অংশ; প্রতি মেসেজ ৩,৯০০ অক্ষরের মধ্যে পাঠান।",msgId);return true;}
+  if(n>=100||String(rawText).length>1800){hbiSendTelegramText_(chat,"সর্বোচ্চ ১০০টি অংশ; প্রতি মেসেজ ১,৮০০ অক্ষরের মধ্যে পাঠান।",msgId);return true;}
   props.setProperty(key+"_PART_"+n,String(rawText));
   state.chunkCount=n+1;state.lastUpdated=Date.now();props.setProperty(key,JSON.stringify(state));
   hbiSendTelegramText_(chat,"Article HTML অংশ "+state.chunkCount+" গ্রহণ করা হয়েছে। আরও অংশ পাঠান অথবা /done লিখুন।",msgId);
