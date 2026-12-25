@@ -1671,6 +1671,13 @@ function hbiCreateBloggerDraftForApprovalRow_(approvalRow) {
   if (qaStatus !== "VERIFIED - GROUNDED") {
     throw new Error("Blogger Draft creation blocked: Article QA must pass grounded fact-check and internal-link validation first.");
   }
+  // Re-run the deterministic SEO checklist at the final approval boundary.
+  // This protects manual approvals and time-driven approval triggers alike.
+  const seoAudit = hbiRunArticleSeoAudit_(topicId);
+  if (!seoAudit || !seoAudit.passed) {
+    throw new Error("Blogger Draft creation blocked: SEO checklist needs review. " +
+      (seoAudit && seoAudit.report ? seoAudit.report : "SEO audit unavailable."));
+  }
   const categoryInfo = hbiTopicCategoryInfo_(topicId);
 
   const payload = {
@@ -1769,6 +1776,12 @@ function hbiHandleArticleCallback_(cb,action,topicId) {
     const sh=hbiSheet_("Approval"),av=sh.getRange(ar,1,1,HBI_SCHEMAS.Approval.length).getValues()[0];
     if(String(av[6]||"").trim()){hbiAnswerCallbackSafe_(cb.id,"Draft আগে থেকেই আছে; duplicate হয়নি।");hbiSendArticleCard_(chat,topicId,msg);return;}
     if(String(f.values[9]||"").toUpperCase()!=="VERIFIED - GROUNDED"){hbiAnswerCallbackSafe_(cb.id,"QA required first.");return;}
+    const seoAudit = hbiRunArticleSeoAudit_(topicId);
+    if(!seoAudit || !seoAudit.passed){
+      hbiAnswerCallbackSafe_(cb.id,"SEO checklist অসম্পূর্ণ; Blogger Draft তৈরি বন্ধ।");
+      hbiSendTelegramText_(chat,"⚠️ SEO Audit পাস করেনি। সংশোধন করে আবার Approve করুন।\n"+(seoAudit&&seoAudit.report?seoAudit.report:"SEO audit unavailable."),msg);
+      return;
+    }
     sh.getRange(ar,hbiCol_("Approval","Approval Status")).setValue("APPROVED");
     sh.getRange(ar,hbiCol_("Approval","Updated Date")).setValue(hbiDate_());
     hbiCreateBloggerDraftForApprovalRow_(ar);
