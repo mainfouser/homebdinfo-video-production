@@ -60,6 +60,7 @@ const HBI_SCHEMAS = {
   "Existing Post Improvement": ["Topic ID", "Post ID", "Post Title", "Post URL", "Primary Keyword", "Current Weakness", "Improvement Instructions", "Suggested Sections", "Internal Link Ideas", "Priority", "Status", "Updated Date"],
   "Article Briefs": ["Topic ID", "SEO Title", "Meta Description", "Slug", "Primary Keyword", "Secondary Keywords", "Search Intent", "Target Audience", "Outline", "FAQ", "Internal Link Ideas", "Source Checklist", "Status", "Created Date"],
   "Article Draft": ["Topic ID", "Title", "Meta Description", "Slug", "Article HTML", "Word Count", "SEO Notes", "Status", "Created Date", "Fact Check Status", "Focus Keyword"],
+  "Article Revision Backup": ["Revision ID", "Topic ID", "Part", "Original Article HTML", "Backed Up At"],
   "Fact Check": ["Topic ID", "Claim", "Why Verify", "Suggested Official Source", "Status", "Notes", "Checked Date"],
   "Approval": ["Topic ID", "Title", "Draft Sheet Row", "Approval Status", "Reviewer Notes", "Updated Date", "Blogger Draft ID", "Blogger Draft URL", "Draft Created At", "Automation Status"],
   "Publishing": ["Topic ID", "Title", "Status", "Published URL", "Published Date", "Labels", "Blogger Draft ID", "Notes"],
@@ -1608,6 +1609,7 @@ function runFactCheck(topicId) {
 
     const articleSheet = hbiSheet_("Article Draft");
     if (finalPassed) {
+      if (correctedHtml !== originalHtml) hbiBackupArticleHtml_(id,title,originalHtml,"FACT_CHECK_CORRECTION");
       articleSheet.getRange(draftRow, 5).setValue(correctedHtml);
       articleSheet.getRange(draftRow, 8).setValue("QA Passed - Awaiting Approval");
       articleSheet.getRange(draftRow, 10).setValue("VERIFIED - GROUNDED");
@@ -1690,6 +1692,19 @@ function hbiCreateBloggerDraftForApprovalRow_(approvalRow) {
 }
 
 
+
+function hbiBackupArticleHtml_(topicId,title,html,reason) {
+  const content=String(html||"");
+  if(!content)return "";
+  const revisionId=String(topicId||"ARTICLE")+"-"+Date.now()+"-"+String(reason||"REVISION").replace(/[^A-Za-z0-9_-]/g,"_");
+  const size=40000;
+  for(let i=0;i<content.length;i+=size) {
+    hbiAppend_("Article Revision Backup",[revisionId,String(topicId||""),Math.floor(i/size)+1,content.slice(i,i+size),hbiDate_()]);
+  }
+  hbiLog_("hbiBackupArticleHtml_", "Backed up article "+topicId+" ("+String(title||"")+") in "+Math.ceil(content.length/size)+" part(s); reason="+reason, "INFO");
+  return revisionId;
+}
+
 function hbiArticleDraftById_(topicId) {
   const rows=hbiRows_("Article Draft"), tid=String(topicId||"").trim().toUpperCase();
   const i=tid?rows.findIndex(r=>String(r[0]||"").trim().toUpperCase()===tid):rows.length-1;
@@ -1728,6 +1743,7 @@ function hbiRegenerateArticle_(topicId) {
   const prompt="Rewrite as a useful original Bengali Blogger HTML article. Preserve this Focus Keyword naturally without stuffing: "+keyword+". Do not invent fees, dates, eligibility, laws, statistics or URLs. Use only exact relevant URLs from LIVE inventory. Return JSON only: {\"article_html\":\"<article>...</article>\",\"seo_notes\":\"\"}.\nTitle: "+f.values[1]+"\nPrevious HTML: "+String(f.values[4]||"").slice(0,18000)+"\nLIVE inventory: "+JSON.stringify(inventory);
   const ai=hbiGeminiJSON_(prompt,"Regenerate Article",false,Date.now(),8192);
   const html=String(ai.article_html||"").trim(); if(html.length<100)throw new Error("Regenerated article খালি।");
+  hbiBackupArticleHtml_(topicId,f.values[1],f.values[4],"REGENERATE");
   const sh=hbiSheet_("Article Draft");
   sh.getRange(f.row,5).setValue(html); sh.getRange(f.row,6).setValue(hbiWordCount_(html));
   sh.getRange(f.row,7).setValue(String(ai.seo_notes||"Regenerated; QA required."));
@@ -1878,6 +1894,7 @@ function hbiFinalizeTelegramArticleEdit_(chat,state,msgId) {
     const av=hbiSheet_("Approval").getRange(ar,1,1,HBI_SCHEMAS.Approval.length).getValues()[0];
     if(String(av[6]||"").trim())throw new Error("Blogger Draft ইতিমধ্যে তৈরি; edit বন্ধ।");
   }
+  hbiBackupArticleHtml_(state.topicId,f.values[1],f.values[4],"TELEGRAM_EDIT");
   const sh=hbiSheet_("Article Draft");
   sh.getRange(f.row,5).setValue(html);sh.getRange(f.row,6).setValue(hbiWordCount_(html));
   sh.getRange(f.row,8).setValue("Edited - QA Required");sh.getRange(f.row,10).setValue("Not Started");
