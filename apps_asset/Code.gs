@@ -1805,15 +1805,69 @@ function hbiHandleArticleCallback_(cb,action,topicId) {
     hbiEditCallbackMessageSafe_(chat,msg,"🛑 <b>Article "+action+"</b>",{inline_keyboard:[]});
   }
 }
+function hbiHasEligibleArticleBrief_() {
+  const briefs = hbiRows_("Article Briefs");
+  return briefs.some(r => {
+    const topicId = String(r[0] || "").trim().toUpperCase();
+    if (!topicId || String(r[12] || "").trim().toLowerCase() !== "completed") return false;
+    const decision = hbiDecisionForTopic_(topicId);
+    return !!(decision && String(decision[3] || "").trim().toUpperCase() === "NEW_CONTENT");
+  });
+}
+
+function hbiRunArticlePipelineForTelegram_(chat, msgId) {
+  // First reuse any existing eligible brief; never rerun research unnecessarily.
+  if (!hbiHasEligibleArticleBrief_()) {
+    hbiSendTelegramText_(chat, "🔎 নতুন আর্টিকেলের জন্য SEO Research/Brief প্রস্তুত করা হচ্ছে...", msgId);
+
+    // A topic may already have completed research but be missing its brief.
+    const briefCreated = generateArticleBrief();
+
+    // If no eligible brief exists yet, research the next eligible Topic Bank item.
+    if (!hbiHasEligibleArticleBrief_()) {
+      const researchRan = runSEOResearchPro();
+
+      // Only create a brief after research has written a NEW_CONTENT decision.
+      if (researchRan) generateArticleBrief();
+      else if (!briefCreated) {
+        throw new Error("নতুন SEO Research চালানোর মতো Topic Bank বিষয় পাওয়া যায়নি, অথবা Research ধাপে সমস্যা হয়েছে। Topic Bank, Error Log ও Apps Script Executions পরীক্ষা করুন।");
+      }
+    }
+  }
+
+  if (!hbiHasEligibleArticleBrief_()) {
+    throw new Error("উপযুক্ত NEW_CONTENT Brief তৈরি হয়নি। বিষয়টি UPDATE_EXISTING হলে Improvement Plan তৈরি হবে; MANUAL_REVIEW হলে আগে পর্যালোচনা প্রয়োজন। Topic Bank-এ নতুন Topic যোগ করুন অথবা Error Log দেখুন।");
+  }
+
+  // Snapshot IDs so the QA step always targets the draft created by this command.
+  const before = {};
+  hbiRows_("Article Draft").forEach(r => {
+    const id = String(r[0] || "").trim().toUpperCase();
+    if (id) before[id] = true;
+  });
+
+  hbiSendTelegramText_(chat, "📝 Eligible Brief পাওয়া গেছে। Article Draft তৈরি হচ্ছে...", msgId);
+  if (!generateArticleDraft()) {
+    throw new Error("Article Draft তৈরি হয়নি। Focus Keyword uniqueness, Gemini response এবং Error Log পরীক্ষা করুন।");
+  }
+
+  const created = hbiRows_("Article Draft").find(r => {
+    const id = String(r[0] || "").trim().toUpperCase();
+    return id && !before[id];
+  });
+  if (!created) throw new Error("নতুন Draft row শনাক্ত করা যায়নি; ডুপ্লিকেট এড়াতে QA বন্ধ রাখা হয়েছে।");
+
+  const id = String(created[0] || "").trim();
+  const ok = runFactCheck(id);
+  hbiSendArticleCard_(chat, id, msgId);
+  hbiSendTelegramText_(chat, ok ? "✅ Grounded QA passed." : "⚠️ QA blocked; manual review প্রয়োজন।", msgId);
+  return true;
+}
+
 function hbiHandleArticleCommand_(message,chat,text,msgId) {
   if(/^\/newarticle(?:@[A-Za-z0-9_]+)?$/i.test(text)) {
-    hbiSendTelegramText_(chat,"⏳ Eligible NEW_CONTENT Brief থেকে Article Draft তৈরি হচ্ছে...",msgId);
-    if(!generateArticleDraft())throw new Error("Eligible completed Article Brief পাওয়া যায়নি। আগে SEO Research ও Article Brief সম্পন্ন করুন।");
-    const rows=hbiRows_("Article Draft"),last=rows[rows.length-1];
-    if(!last)throw new Error("Draft row পাওয়া যায়নি।");
-    const id=String(last[0]||""); const ok=runFactCheck(id);
-    hbiSendArticleCard_(chat,id,msgId);
-    hbiSendTelegramText_(chat,ok?"✅ Grounded QA passed.":"⚠️ QA blocked; manual review প্রয়োজন।",msgId); return true;
+    hbiSendTelegramText_(chat,"⏳ Article Automation pipeline শুরু হচ্ছে: SEO Research → Article Brief → Draft → Fact Check...",msgId);
+    return hbiRunArticlePipelineForTelegram_(chat, msgId);
   }
   let m=text.match(/^\/articleseo(?:@[A-Za-z0-9_]+)?\s+(\S+)$/i);
   if(m) {
