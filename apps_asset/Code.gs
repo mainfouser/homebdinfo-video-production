@@ -1526,7 +1526,10 @@ function hbiGroundedClaimRows_(topicId, claims, groundedSources) {
   const rows = [];
   let allVerified = Array.isArray(claims) && claims.length > 0;
   (claims || []).forEach(claim => {
-    if (!claim || typeof claim !== "object" || !String(claim.claim || "").trim()) return;
+    if (!claim || typeof claim !== "object" || !String(claim.claim || "").trim()) {
+      allVerified = false;
+      return;
+    }
     const proposedStatus = String(claim.status || claim.verification_status || "").trim().toUpperCase();
     const sourceUrl = String(claim.source_url || claim.source || "").trim();
     const sourceKey = sourceUrl.replace(/\/+$/, "").toLowerCase();
