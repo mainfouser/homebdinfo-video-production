@@ -1369,6 +1369,8 @@ function generateArticleDraft() {
   }
   try {
     const briefs = hbiRows_("Article Briefs");
+    const articleDraftSheet = hbiSheet_("Article Draft");
+    articleDraftSheet.getRange(1, 11).setValue("Focus Keyword");
     const existingDrafts = hbiRows_("Article Draft");
     const existingApprovals = hbiRows_("Approval");
 
@@ -1718,8 +1720,11 @@ function hbiRegenerateArticle_(topicId) {
     const av=hbiSheet_("Approval").getRange(ar,1,1,HBI_SCHEMAS.Approval.length).getValues()[0];
     if(String(av[6]||"").trim())throw new Error("Blogger Draft ইতিমধ্যে তৈরি; regenerate বন্ধ।");
   }
+  const keyword=String(f.values[10]||"").trim();
+  const audit=hbiCheckArticleKeywordCannibalization_(topicId,keyword);
+  if(!audit.allowed)throw new Error(audit.reason);
   const inventory=hbiRows_("Blogger Inventory").filter(r=>String(r[6]||"").toUpperCase()==="LIVE").map(r=>({title:r[1],url:r[2]})).slice(0,250);
-  const prompt="Rewrite as a useful original Bengali Blogger HTML article. Do not invent fees, dates, eligibility, laws, statistics or URLs. Use only exact relevant URLs from LIVE inventory. Return JSON only: {\"article_html\":\"<article>...</article>\",\"seo_notes\":\"\"}.\nTitle: "+f.values[1]+"\nPrevious HTML: "+String(f.values[4]||"").slice(0,18000)+"\nLIVE inventory: "+JSON.stringify(inventory);
+  const prompt="Rewrite as a useful original Bengali Blogger HTML article. Preserve this Focus Keyword naturally without stuffing: "+keyword+". Do not invent fees, dates, eligibility, laws, statistics or URLs. Use only exact relevant URLs from LIVE inventory. Return JSON only: {\"article_html\":\"<article>...</article>\",\"seo_notes\":\"\"}.\nTitle: "+f.values[1]+"\nPrevious HTML: "+String(f.values[4]||"").slice(0,18000)+"\nLIVE inventory: "+JSON.stringify(inventory);
   const ai=hbiGeminiJSON_(prompt,"Regenerate Article",false,Date.now(),8192);
   const html=String(ai.article_html||"").trim(); if(html.length<100)throw new Error("Regenerated article খালি।");
   const sh=hbiSheet_("Article Draft");
