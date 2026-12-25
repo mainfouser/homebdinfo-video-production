@@ -1895,6 +1895,14 @@ function hbiRunArticlePipelineForTelegram_(chat, msgId) {
         if (id) beforeTopicIds[id] = true;
       });
 
+      // Refresh the live Blogger inventory before topic generation so recently published
+      // posts are included in duplicate/cannibalization screening.
+      try {
+        hbiRefreshBloggerInventorySilent_(Date.now());
+      } catch (inventoryError) {
+        hbiLog_("hbiRunArticlePipelineForTelegram_", "Blogger Inventory refresh warning; cached inventory will be used: " + String(inventoryError.message || inventoryError), "WARNING");
+      }
+
       const generated = generateDailyTopics(true);
       const newTopics = hbiRows_("Topic Bank").filter(r => {
         const id = String(r[0] || "").trim().toUpperCase();
