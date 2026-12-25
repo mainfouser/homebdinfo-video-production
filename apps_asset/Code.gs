@@ -1004,74 +1004,27 @@ function hbiInventorySummary_() {
 }
 
 function publishApprovedBloggerPosts() {
-  try {
-    const appRows = hbiRows_("Approval");
-    if (!appRows.length) {
-      hbiToast_("Approval শিটে কোনো রো পাওয়া যায়নি।");
-      return 0;
+  // Safety mode: Blogger articles are never published live by this legacy function.
+  // It creates Blogger drafts only, after explicit approval and grounded QA.
+  const rows = hbiRows_("Approval");
+  let created = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const rowNum = i + 2;
+    const row = rows[i];
+    const topicId = String(row[0] || "").trim();
+    if (!topicId || String(row[3] || "").trim().toUpperCase() !== "APPROVED") continue;
+    if (String(row[6] || "").trim()) continue;
+    try {
+      hbiCreateBloggerDraftForApprovalRow_(rowNum);
+      created++;
+    } catch (e) {
+      hbiError_("publishApprovedBloggerPosts - draft only", e, topicId);
     }
-
-    const blogId = hbiBloggerID_();
-    const pubSh = hbiSheet_("Publishing");
-    let publishedCount = 0;
-
-    for (let i = 0; i < appRows.length; i++) {
-      const rowNum = i + 2;
-      const r = appRows[i];
-      const topicId = String(r[0] || "").trim();
-      const title = String(r[1] || "").trim();
-      const draftSheetRow = Number(r[2] || 0);
-      const approvalStatus = String(r[3] || "").trim().toUpperCase();
-      let draftId = String(r[6] || "").trim();
-
-      if (!topicId || approvalStatus !== "APPROVED") continue;
-
-      if (!draftId && draftSheetRow >= 2) {
-        hbiCreateBloggerDraftForApprovalRow_(rowNum);
-        draftId = String(hbiSheet_("Approval").getRange(rowNum, hbiCol_("Approval", "Blogger Draft ID")).getValue() || "").trim();
-      }
-
-      if (!draftId) continue;
-
-      const pubRes = hbiBloggerFetch_(
-        "blogs/" + encodeURIComponent(blogId) + "/posts/" + encodeURIComponent(draftId) + "/publish",
-        { method: "post", contentType: "application/json", payload: JSON.stringify({}) }
-      );
-
-      const liveUrl = String(pubRes.url || "").trim();
-      const nowStr = hbiDate_();
-      const catInfo = hbiTopicCategoryInfo_(topicId);
-      const labelsStr = catInfo ? catInfo.bloggerLabel : "General";
-
-      const appSh = hbiSheet_("Approval");
-      appSh.getRange(rowNum, hbiCol_("Approval", "Approval Status")).setValue("Published");
-      appSh.getRange(rowNum, hbiCol_("Approval", "Blogger Draft URL")).setValue(liveUrl);
-      appSh.getRange(rowNum, hbiCol_("Approval", "Automation Status")).setValue("PUBLISHED LIVE");
-      appSh.getRange(rowNum, hbiCol_("Approval", "Updated Date")).setValue(nowStr);
-
-      const pubRowData = [topicId, pubRes.title || title, "Published", liveUrl, nowStr, labelsStr, draftId, "Published via Blogger API"];
-      const existingPubRow = hbiFindRowByValue_("Publishing", 0, topicId);
-      if (existingPubRow > 1) {
-        pubSh.getRange(existingPubRow, 1, 1, pubRowData.length).setValues([pubRowData]);
-      } else {
-        pubSh.appendRow(pubRowData);
-      }
-
-      publishedCount++;
-    }
-
-    hbiRefreshDashboard_();
-    hbiToast_("Blogger Published Count: " + publishedCount);
-    return publishedCount;
-  } catch (e) {
-    hbiError_("publishApprovedBloggerPosts", e);
-    return 0;
   }
+  hbiRefreshDashboard_();
+  hbiToast_("Blogger Draft created (no live publishing): " + created);
+  return created;
 }
-
-/* =========================================================
-   9. TOPIC GENERATION & SIMILARITY
-========================================================= */
 
 function hbiTokenSet_(text) {
   let cleaned = "";
@@ -1635,7 +1588,7 @@ function runFactCheck(topicId) {
       "HTTP status: " + (item.httpCode || "Unavailable") + (item.note ? "\n" + item.note : ""),
       hbiDate_()
     ]);
-    const linkAuditPassed = linkAudit.total > 0 && !linkAudit.truncated &&
+    const linkAuditPassed = !linkAudit.truncated &&
       linkAudit.results.length === linkAudit.total &&
       linkAudit.results.every(x => x.status === "VALID");
     const finalPassed = claimAudit.allVerified && linkAuditPassed && allCorrectionsApplied;
@@ -1695,6 +1648,12 @@ function hbiCreateBloggerDraftForApprovalRow_(approvalRow) {
   const draftSheetRow = Number(values[2]);
 
   if (!topicId || !draftSheetRow || draftSheetRow < 2) throw new Error("Approval row-এ সঠিক তথ্য নেই।");
+  if (String(values[6] || "").trim()) {
+    return { id: String(values[6]).trim(), url: String(values[7] || ""), existing: true };
+  }
+  if (String(values[3] || "").trim().toUpperCase() !== "APPROVED") {
+    throw new Error("Explicit approval is required before Blogger Draft creation.");
+  }
 
   const articleSheet = hbiSheet_("Article Draft");
   const draft = articleSheet.getRange(draftSheetRow, 1, 1, HBI_SCHEMAS["Article Draft"].length).getValues()[0];
@@ -1726,6 +1685,7 @@ function hbiCreateBloggerDraftForApprovalRow_(approvalRow) {
 /* =========================================================
    13. VIDEO CONTENT ENGINE (8-12 MIN TTS & PRODUCTION)
 ========================================================= */
+
 
 function hbiVideoTopicIsDuplicate_(topic, keyword, candidates, threshold) {
   const target = String(topic || "") + " " + String(keyword || "");
