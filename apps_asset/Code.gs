@@ -1851,26 +1851,67 @@ function hbiArticleKeywordOverlap_(a,b) {
   const n=ak.filter(x=>B[x]).length;
   return n/(ak.length+bk.length-n);
 }
-function hbiCheckArticleKeywordCannibalization_(topicId,keyword) {
-  const key=hbiArticleKeywordNorm_(keyword);
-  if(!key)return {allowed:false,reason:"Focus Keyword খালি।"};
-  const tid=String(topicId||"").toUpperCase(), candidates=[];
-  hbiRows_("Blogger Inventory").forEach(r=>{
-    if(String(r[6]||"").toUpperCase()==="LIVE"&&r[1])candidates.push({v:r[1],url:r[2],kind:"LIVE POST"});
+function hbiCheckArticleKeywordCannibalization_(topicId, keyword) {
+  const key = hbiArticleKeywordNorm_(keyword);
+  if (!key) return { allowed: false, reason: "Focus Keyword খালি।" };
+
+  const tid = String(topicId || "").trim().toUpperCase();
+  const candidates = [];
+
+  // Compare against currently LIVE Blogger posts only.
+  hbiRows_("Blogger Inventory").forEach(r => {
+    if (String(r[6] || "").trim().toUpperCase() === "LIVE" && r[1]) {
+      candidates.push({ v: r[1], url: r[2], kind: "LIVE POST TITLE" });
+    }
   });
-  hbiRows_("SEO Research").forEach(r=>{
-    if(String(r[0]||"").toUpperCase()!==tid&&r[1])candidates.push({v:r[1],url:r[9],kind:"SAVED KEYWORD"});
+
+  // Compare saved primary keywords from the research pipeline.
+  hbiRows_("SEO Research").forEach(r => {
+    if (String(r[0] || "").trim().toUpperCase() !== tid && r[1]) {
+      candidates.push({ v: r[1], url: r[9], kind: "SAVED PRIMARY KEYWORD" });
+    }
   });
-  hbiRows_("Article Briefs").forEach(r=>{
-    if(String(r[0]||"").toUpperCase()!==tid&&r[4])candidates.push({v:r[4],url:"",kind:"ARTICLE BRIEF"});
+  hbiRows_("SEO Research Pro Analysis").forEach(r => {
+    if (String(r[0] || "").trim().toUpperCase() !== tid && r[2]) {
+      candidates.push({ v: r[2], url: r[13], kind: "PRO ANALYSIS PRIMARY KEYWORD" });
+    }
   });
-  let best={score:0,v:"",url:"",kind:"",exact:false};
-  candidates.forEach(x=>{
-    const norm=hbiArticleKeywordNorm_(x.v),score=hbiArticleKeywordOverlap_(key,norm);
-    if(norm===key||score>best.score)best={score:score,v:x.v,url:x.url,kind:x.kind,exact:norm===key};
+  hbiRows_("Article Briefs").forEach(r => {
+    if (String(r[0] || "").trim().toUpperCase() !== tid && r[4]) {
+      candidates.push({ v: r[4], url: "", kind: "ARTICLE BRIEF KEYWORD" });
+    }
   });
-  if(best.exact||best.score>=0.40)return {allowed:false,reason:"সম্ভাব্য Keyword Cannibalization: "+best.kind+" — "+best.v+(best.url?" ("+best.url+")":"")+"; overlap "+Math.round(best.score*100)+"%।"};
-  return {allowed:true,reason:"No exact or significant overlap found."};
+
+  // GSC query data adds evidence of queries already associated with existing pages.
+  hbiRows_("GSC Query Page Pairs").forEach(r => {
+    if (r[0]) candidates.push({ v: r[0], url: r[1], kind: "GSC QUERY-PAGE PAIR" });
+  });
+  hbiRows_("GSC Queries").forEach(r => {
+    if (r[0]) candidates.push({ v: r[0], url: "", kind: "GSC SEARCH QUERY" });
+  });
+
+  let best = { score: 0, v: "", url: "", kind: "", exact: false };
+  candidates.forEach(x => {
+    const norm = hbiArticleKeywordNorm_(x.v);
+    const score = hbiArticleKeywordOverlap_(key, norm);
+    if (norm === key || score > best.score) {
+      best = { score: score, v: x.v, url: x.url, kind: x.kind, exact: norm === key };
+    }
+  });
+
+  if (best.exact || best.score >= 0.40) {
+    return {
+      allowed: false,
+      reason: "সম্ভাব্য Keyword Cannibalization: " + best.kind + " — " + best.v +
+        (best.url ? " (" + best.url + ")" : "") +
+        "; overlap " + Math.round(best.score * 100) + "%। নতুন Focus Keyword যাচাই/পরিবর্তন করুন।"
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: "No exact or significant keyword overlap found across LIVE post titles, saved research/brief keywords and available GSC queries."
+  };
 }
 
 
