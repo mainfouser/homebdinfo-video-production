@@ -1139,9 +1139,12 @@ function hbiFindCandidates_(topic, keyword, limit) {
 }
 
 function hbiDecisionForTopic_(topicId) {
-  return hbiRows_("Content Decision Log").find(r => String(r[0]) === String(topicId)) || null;
+  const wanted = String(topicId || "").trim().toUpperCase();
+  if (!wanted) return null;
+  return hbiRows_("Content Decision Log").find(r =>
+    String(r[0] || "").trim().toUpperCase() === wanted
+  ) || null;
 }
-
 function hbiRecordImprovementPlan_(topicId, topic, keyword, matched, ai, score) {
   if (!matched) return;
   const already = hbiRows_("Existing Post Improvement").some(r =>
@@ -1171,12 +1174,34 @@ function runSEOResearchPro() {
   const startMs = Date.now();
   try {
     const topics = hbiRows_("Topic Bank");
-    const target = topics.find(r => !["research complete", "completed", "update plan created", "manual review required"].includes(String(r[7] || "").toLowerCase()));
+    const decisions = hbiRows_("Content Decision Log");
+    const researchRows = hbiRows_("SEO Research");
+    const processedIds = {};
+    decisions.forEach(r => {
+      const id = String(r[0] || "").trim().toUpperCase();
+      if (id) processedIds[id] = true;
+    });
+    researchRows.forEach(r => {
+      const id = String(r[0] || "").trim().toUpperCase();
+      if (id) processedIds[id] = true;
+    });
+
+    // Select the first genuinely unprocessed topic. A stale/mislabelled status
+    // must never trap the pipeline on a topic that already has research.
+    const target = topics.find(r => {
+      const id = String(r[0] || "").trim().toUpperCase();
+      const status = String(r[7] || "").trim().toLowerCase();
+      if (!id || !String(r[1] || "").trim() || processedIds[id]) return false;
+      return !["research complete", "completed", "update plan created", "manual review required",
+        "new content approved for brief", "new content approved", "update plan created",
+        "manual review - invalid blogger label"].includes(status);
+    });
     if (!target) {
-      hbiToast_("নতুন Content Opportunity পাওয়া যায়নি। Topic Bank-এ নতুন Topic যোগ করুন।");
+      hbiToast_("নতুন unprocessed Topic পাওয়া যায়নি। Topic Bank-এ নতুন বিষয় যোগ করুন বা আগে তৈরি হওয়া Improvement Plan/Manual Review দেখুন।");
       return false;
     }
-    const topicId = String(target[0]), topic = String(target[1]), keyword = String(target[2]);
+
+    const topicId = String(target[0]).trim(), topic = String(target[1]), keyword = String(target[2]);
     const categoryInfo = hbiCategoryInfo_(target[3]);
     if (!categoryInfo) {
       const tbRow = hbiFindRowByValue_("Topic Bank", 0, topicId);
@@ -1184,23 +1209,17 @@ function runSEOResearchPro() {
       hbiLog_("runSEOResearchPro", "Invalid Blogger Label for Topic: " + topic, "WARNING");
       return false;
     }
-    if (hbiDecisionForTopic_(topicId) || hbiHasTopic_(topicId, "SEO Research")) {
-      const topicRow = hbiFindRowByValue_("Topic Bank", 0, topicId);
-      if (topicRow > 1) hbiSheet_("Topic Bank").getRange(topicRow, 8).setValue("Research Complete");
-      return false;
-    }
 
-    if (!hbiCount_("Blogger Inventory")) {
-      hbiRefreshBloggerInventorySilent_(startMs);
-    }
+    if (!hbiCount_("Blogger Inventory")) hbiRefreshBloggerInventorySilent_(startMs);
     hbiTimeGuard_(startMs, "Finding candidate posts");
     const candidates = hbiFindCandidates_(topic, keyword, 10);
     const evidence = [];
     for (let i = 0; i < Math.min(4, candidates.length); i++) {
       hbiTimeGuard_(startMs, "Fetching candidate post excerpt");
       const p = candidates[i];
-      try { evidence.push({ id: p.id, title: p.title, url: p.url, match_score: p.similarity, excerpt: hbiGetBloggerBody_(p.id).slice(0, 3000) }); }
-      catch (e) {
+      try {
+        evidence.push({ id: p.id, title: p.title, url: p.url, match_score: p.similarity, excerpt: hbiGetBloggerBody_(p.id).slice(0, 3000) });
+      } catch (e) {
         if (String(e).indexOf("Execution time guard") >= 0) throw e;
         evidence.push({ id: p.id, title: p.title, url: p.url, match_score: p.similarity, excerpt: "Body unavailable; manual review required." });
       }
@@ -1252,7 +1271,8 @@ Return JSON only:
     candidates.forEach(p => byId[String(p.id)] = p);
     let matched = ai.existing_post_id && byId[String(ai.existing_post_id)] ? byId[String(ai.existing_post_id)] : null;
     const strongest = candidates.length ? candidates[0] : null;
-    let decision = String(ai.content_decision || "MANUAL_REVIEW").toUpperCase();
+    let decision = String(ai.content_decision || "MANUAL_REVIEW").trim().toUpperCase();
+    if (!["UPDATE_EXISTING", "NEW_CONTENT", "MANUAL_REVIEW"].includes(decision)) decision = "MANUAL_REVIEW";
     if (!matched && strongest && strongest.similarity >= HBI_CONFIG.EXISTING_MATCH_STRONG_THRESHOLD) matched = strongest;
     if (matched && (decision === "NEW_CONTENT" || decision === "UPDATE_EXISTING")) decision = "UPDATE_EXISTING";
     if (decision === "UPDATE_EXISTING" && !matched) decision = "MANUAL_REVIEW";
@@ -1313,26 +1333,29 @@ Return JSON only:
     return false;
   }
 }
-
-/* =========================================================
-   11. ARTICLE BRIEF, DRAFT & REVISION
-========================================================= */
-
 function generateArticleBrief() {
   const startMs = Date.now();
   try {
     const research = hbiRows_("SEO Research");
-    const used = {};
-    hbiRows_("Article Briefs").forEach(r => used[String(r[0])] = true);
+    const briefSheet = hbiSheet_("Article Briefs");
+    const briefRows = hbiRows_("Article Briefs");
     const target = research.find(r => {
-      const decision = hbiDecisionForTopic_(r[0]);
-      return String(r[11]).toLowerCase() === "completed" && !used[String(r[0])] && decision && String(decision[3]).toUpperCase() === "NEW_CONTENT";
+      const id = String(r[0] || "").trim().toUpperCase();
+      if (!id || String(r[11] || "").trim().toLowerCase() !== "completed") return false;
+      const decision = hbiDecisionForTopic_(id);
+      if (!decision || String(decision[3] || "").trim().toUpperCase() !== "NEW_CONTENT") return false;
+      const existing = briefRows.find(b => String(b[0] || "").trim().toUpperCase() === id);
+      return !existing || String(existing[12] || "").trim().toLowerCase() !== "completed";
     });
     if (!target) {
-      hbiToast_("নতুন Brief তৈরি হয়নি: কেবল NEW_CONTENT সিদ্ধান্ত পাওয়া Topic-ই Brief পাবে।");
+      hbiToast_("নতুন Brief তৈরি হয়নি: Completed NEW_CONTENT Research নেই, অথবা সংশ্লিষ্ট Brief ইতিমধ্যে Completed।");
       return false;
     }
-    const analysis = hbiRows_("SEO Research Pro Analysis").find(r => String(r[0]) === String(target[0])) || [];
+
+    const topicId = String(target[0] || "").trim();
+    const analysis = hbiRows_("SEO Research Pro Analysis").find(r =>
+      String(r[0] || "").trim().toUpperCase() === topicId.toUpperCase()
+    ) || [];
     const prompt = `
 Create a professional, practical Bengali article brief for HomeBDInfo.com.
 Return JSON only:
@@ -1344,23 +1367,31 @@ Research analysis: ${JSON.stringify(analysis)}
 `;
     const ai = hbiGeminiJSON_(prompt, "Article Brief", false, startMs);
     hbiTimeGuard_(startMs, "Saving Article Brief");
-    hbiAppend_("Article Briefs", [
+    const rowValues = [
       target[0], ai.seo_title || target[7], ai.meta_description || "",
       ai.slug || target[8], target[1], hbiNormalizeArray_(ai.secondary_keywords).join(", "),
       ai.search_intent || target[3], ai.target_audience || target[4],
       hbiNormalizeArray_(ai.outline).join("\n"), hbiNormalizeArray_(ai.faq).join("\n"),
       hbiNormalizeArray_(ai.internal_link_ideas).join("\n"),
       hbiNormalizeArray_(ai.source_checklist).join("\n"), "Completed", hbiDate_()
-    ]);
+    ];
+    const existingIndex = briefRows.findIndex(r =>
+      String(r[0] || "").trim().toUpperCase() === topicId.toUpperCase()
+    );
+    if (existingIndex >= 0) {
+      // Repair an incomplete brief in place; never append a second row for the same topic.
+      briefSheet.getRange(existingIndex + 2, 1, 1, rowValues.length).setValues([rowValues]);
+    } else {
+      hbiAppend_("Article Briefs", rowValues);
+    }
     hbiRefreshDashboard_();
-    hbiToast_("Article Brief generated for " + target[0]);
+    hbiToast_("Article Brief generated/repaired for " + topicId);
     return true;
   } catch (e) {
     hbiError_("generateArticleBrief", e);
     return false;
   }
 }
-
 function generateArticleDraft() {
   const startMs = Date.now();
   const lock = LockService.getScriptLock();
@@ -1814,32 +1845,54 @@ function hbiHasEligibleArticleBrief_() {
     return !!(decision && String(decision[3] || "").trim().toUpperCase() === "NEW_CONTENT");
   });
 }
-
 function hbiRunArticlePipelineForTelegram_(chat, msgId) {
-  // First reuse any existing eligible brief; never rerun research unnecessarily.
+  // Reuse an existing eligible brief before doing any new research.
   if (!hbiHasEligibleArticleBrief_()) {
     hbiSendTelegramText_(chat, "🔎 নতুন আর্টিকেলের জন্য SEO Research/Brief প্রস্তুত করা হচ্ছে...", msgId);
 
-    // A topic may already have completed research but be missing its brief.
-    const briefCreated = generateArticleBrief();
+    // First recover a missing/incomplete brief from already completed NEW_CONTENT research.
+    generateArticleBrief();
 
-    // If no eligible brief exists yet, research the next eligible Topic Bank item.
     if (!hbiHasEligibleArticleBrief_()) {
-      const researchRan = runSEOResearchPro();
+      const beforeIds = {};
+      hbiRows_("Content Decision Log").forEach(r => {
+        const id = String(r[0] || "").trim().toUpperCase();
+        if (id) beforeIds[id] = true;
+      });
 
-      // Only create a brief after research has written a NEW_CONTENT decision.
-      if (researchRan) generateArticleBrief();
-      else if (!briefCreated) {
-        throw new Error("নতুন SEO Research চালানোর মতো Topic Bank বিষয় পাওয়া যায়নি, অথবা Research ধাপে সমস্যা হয়েছে। Topic Bank, Error Log ও Apps Script Executions পরীক্ষা করুন।");
+      const researched = runSEOResearchPro();
+      const decisions = hbiRows_("Content Decision Log");
+      const latest = decisions.slice().reverse().find(r =>
+        String(r[0] || "").trim() && !beforeIds[String(r[0] || "").trim().toUpperCase()]
+      );
+
+      if (latest) {
+        const outcome = String(latest[3] || "").trim().toUpperCase();
+        const topic = String(latest[1] || latest[0] || "").trim();
+        if (outcome === "UPDATE_EXISTING") {
+          hbiSendTelegramText_(chat,
+            "ℹ️ এই বিষয়টি নতুন পোস্ট নয়—বিদ্যমান পোস্ট উন্নত করার সিদ্ধান্ত হয়েছে। Improvement Plan শিটে নির্দেশনা দেখুন: " + topic,
+            msgId);
+          return true;
+        }
+        if (outcome === "MANUAL_REVIEW") {
+          hbiSendTelegramText_(chat,
+            "⚠️ এই বিষয়ে সম্ভাব্য মিল/তথ্য-ঝুঁকি পাওয়া গেছে। নতুন Draft বন্ধ রাখা হয়েছে; Content Decision Log ও SEO Research Pro Analysis-এ Manual Review করুন: " + topic,
+            msgId);
+          return true;
+        }
+        if (outcome === "NEW_CONTENT") generateArticleBrief();
+      } else if (!researched) {
+        throw new Error("নতুন Research চালানোর মতো unprocessed Topic Bank বিষয় পাওয়া যায়নি। Topic Bank-এ নতুন Topic যোগ করুন; আগে তৈরি হওয়া বিষয়গুলোর Improvement Plan/Manual Review পরীক্ষা করুন।");
       }
     }
   }
 
   if (!hbiHasEligibleArticleBrief_()) {
-    throw new Error("উপযুক্ত NEW_CONTENT Brief তৈরি হয়নি। বিষয়টি UPDATE_EXISTING হলে Improvement Plan তৈরি হবে; MANUAL_REVIEW হলে আগে পর্যালোচনা প্রয়োজন। Topic Bank-এ নতুন Topic যোগ করুন অথবা Error Log দেখুন।");
+    throw new Error("NEW_CONTENT সিদ্ধান্তের জন্য Completed Article Brief তৈরি হয়নি। SEO Research, Article Briefs এবং Error Log পরীক্ষা করুন; অসম্পূর্ণ Brief থাকলে পরবর্তী চেষ্টায় সেটি মেরামত করা হবে।");
   }
 
-  // Snapshot IDs so the QA step always targets the draft created by this command.
+  // Snapshot IDs so QA targets only the draft created by this command.
   const before = {};
   hbiRows_("Article Draft").forEach(r => {
     const id = String(r[0] || "").trim().toUpperCase();
@@ -1863,7 +1916,6 @@ function hbiRunArticlePipelineForTelegram_(chat, msgId) {
   hbiSendTelegramText_(chat, ok ? "✅ Grounded QA passed." : "⚠️ QA blocked; manual review প্রয়োজন।", msgId);
   return true;
 }
-
 function hbiHandleArticleCommand_(message,chat,text,msgId) {
   if(/^\/newarticle(?:@[A-Za-z0-9_]+)?$/i.test(text)) {
     hbiSendTelegramText_(chat,"⏳ Article Automation pipeline শুরু হচ্ছে: SEO Research → Article Brief → Draft → Fact Check...",msgId);
