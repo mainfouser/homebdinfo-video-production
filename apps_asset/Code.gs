@@ -1438,12 +1438,24 @@ function generateArticleDraft() {
     const topicId = String(target[0] || "").trim();
     const briefTitle = String(target[1] || "").trim();
 
+    const liveInternalPosts = hbiRows_("Blogger Inventory")
+      .filter(r => String(r[6] || "").trim().toUpperCase() === "LIVE" && String(r[3] || "").trim() && /^https?:\\/\\//i.test(String(r[2] || "").trim()))
+      .map(r => ({ title: String(r[1] || ""), url: String(r[2] || ""), labels: String(r[5] || "") }))
+      .slice(0, 250);
+
     const prompt = `
-Write a complete, accurate, useful Bengali article in Blogger HTML.
+Write a complete, accurate, useful Bengali article in Blogger HTML for HomeBDInfo.com.
 Return valid JSON ONLY:
 {"article_html":"<article>...</article>","seo_notes":"","meta_description":""}
+INTERNAL LINK RULES:
+- Add only contextually relevant internal links from the LIVE POST INVENTORY below.
+- Use the exact URL string supplied in that inventory; never guess, construct, shorten or alter a URL.
+- Do not link to drafts, scheduled posts, deleted posts or unrelated articles.
+- If no relevant live post exists, do not invent a link.
+- Keep internal links natural and useful; avoid excessive linking.
 Title: ${briefTitle}
 Brief details: ${JSON.stringify(target)}
+Verified live internal-link inventory: ${JSON.stringify(liveInternalPosts)}
 `;
     const ai = hbiGeminiJSON_(prompt, "Generate Article Draft", true, startMs, 8192);
     const html = String(ai.article_html || "").trim();
@@ -1664,6 +1676,10 @@ function hbiCreateBloggerDraftForApprovalRow_(approvalRow) {
   const articleSheet = hbiSheet_("Article Draft");
   const draft = articleSheet.getRange(draftSheetRow, 1, 1, HBI_SCHEMAS["Article Draft"].length).getValues()[0];
   const title = String(draft[1] || values[1] || "HomeBDInfo Article Draft").trim();
+  const qaStatus = String(draft[9] || "").trim().toUpperCase();
+  if (qaStatus !== "VERIFIED - GROUNDED") {
+    throw new Error("Blogger Draft creation blocked: Article QA must pass grounded fact-check and internal-link validation first.");
+  }
   const categoryInfo = hbiTopicCategoryInfo_(topicId);
 
   const payload = {
