@@ -59,7 +59,7 @@ const HBI_SCHEMAS = {
   "Content Decision Log": ["Topic ID", "Topic", "Primary Keyword", "Decision", "Existing Post ID", "Existing Post Title", "Existing Post URL", "Match Score", "Content Gap", "Recommended Action", "Improvement Instructions", "Workflow Status", "Updated Date"],
   "Existing Post Improvement": ["Topic ID", "Post ID", "Post Title", "Post URL", "Primary Keyword", "Current Weakness", "Improvement Instructions", "Suggested Sections", "Internal Link Ideas", "Priority", "Status", "Updated Date"],
   "Article Briefs": ["Topic ID", "SEO Title", "Meta Description", "Slug", "Primary Keyword", "Secondary Keywords", "Search Intent", "Target Audience", "Outline", "FAQ", "Internal Link Ideas", "Source Checklist", "Status", "Created Date"],
-  "Article Draft": ["Topic ID", "Title", "Meta Description", "Slug", "Article HTML", "Word Count", "SEO Notes", "Status", "Created Date", "Fact Check Status"],
+  "Article Draft": ["Topic ID", "Title", "Meta Description", "Slug", "Article HTML", "Word Count", "SEO Notes", "Status", "Created Date", "Fact Check Status", "Focus Keyword"],
   "Fact Check": ["Topic ID", "Claim", "Why Verify", "Suggested Official Source", "Status", "Notes", "Checked Date"],
   "Approval": ["Topic ID", "Title", "Draft Sheet Row", "Approval Status", "Reviewer Notes", "Updated Date", "Blogger Draft ID", "Blogger Draft URL", "Draft Created At", "Automation Status"],
   "Publishing": ["Topic ID", "Title", "Status", "Published URL", "Published Date", "Labels", "Blogger Draft ID", "Notes"],
@@ -1396,9 +1396,13 @@ function generateArticleDraft() {
       .filter(r => String(r[6] || "").trim().toUpperCase() === "LIVE" && String(r[3] || "").trim() && /^https?:\/\//i.test(String(r[2] || "").trim()))
       .map(r => ({ title: String(r[1] || ""), url: String(r[2] || ""), labels: String(r[5] || "") }))
       .slice(0, 250);
+    const focusKeyword = String(target[4] || "").trim();
+    const keywordAudit = hbiCheckArticleKeywordCannibalization_(topicId, focusKeyword);
+    if (!keywordAudit.allowed) throw new Error("Unique Focus Keyword check blocked: " + keywordAudit.reason);
 
     const prompt = `
 Write a complete, accurate, useful Bengali article in Blogger HTML for HomeBDInfo.com.
+Use this Focus Keyword naturally, without keyword stuffing: ${focusKeyword}
 Return valid JSON ONLY:
 {"article_html":"<article>...</article>","seo_notes":"","meta_description":""}
 INTERNAL LINK RULES:
@@ -1418,7 +1422,8 @@ Verified live internal-link inventory: ${JSON.stringify(liveInternalPosts)}
     const draftRow = hbiAppend_("Article Draft", [
       topicId, briefTitle, ai.meta_description || target[2] || "", target[3],
       html, hbiWordCount_(html), ai.seo_notes || "Fact-check required before approval.",
-      "Draft Ready - Pending Fact Check & Approval", hbiDate_(), "Not Started"
+      "Draft Ready - Pending Fact Check & Approval", hbiDate_(), "Not Started",
+      String(target[4] || "").trim()
     ]);
 
     hbiAppend_("Approval", [
@@ -1788,6 +1793,41 @@ function hbiHandleArticleCommand_(message,chat,text,msgId) {
     hbiSendTelegramText_(chat,"Article Drafts: "+rows.length+"\nGrounded QA passed: "+pass+"\nBlogger live publishing: DISABLED",msgId); return true;
   }
   return false;
+}
+
+
+function hbiArticleKeywordNorm_(v) {
+  return String(v||"").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu," ").replace(/\s+/g," ").trim();
+}
+function hbiArticleKeywordOverlap_(a,b) {
+  const aa=hbiArticleKeywordNorm_(a).split(" ").filter(x=>x.length>1);
+  const bb=hbiArticleKeywordNorm_(b).split(" ").filter(x=>x.length>1);
+  const A={},B={}; aa.forEach(x=>A[x]=1); bb.forEach(x=>B[x]=1);
+  const ak=Object.keys(A),bk=Object.keys(B);
+  if(!ak.length||!bk.length)return 0;
+  const n=ak.filter(x=>B[x]).length;
+  return n/(ak.length+bk.length-n);
+}
+function hbiCheckArticleKeywordCannibalization_(topicId,keyword) {
+  const key=hbiArticleKeywordNorm_(keyword);
+  if(!key)return {allowed:false,reason:"Focus Keyword খালি।"};
+  const tid=String(topicId||"").toUpperCase(), candidates=[];
+  hbiRows_("Blogger Inventory").forEach(r=>{
+    if(String(r[6]||"").toUpperCase()==="LIVE"&&r[1])candidates.push({v:r[1],url:r[2],kind:"LIVE POST"});
+  });
+  hbiRows_("SEO Research").forEach(r=>{
+    if(String(r[0]||"").toUpperCase()!==tid&&r[1])candidates.push({v:r[1],url:r[9],kind:"SAVED KEYWORD"});
+  });
+  hbiRows_("Article Briefs").forEach(r=>{
+    if(String(r[0]||"").toUpperCase()!==tid&&r[4])candidates.push({v:r[4],url:"",kind:"ARTICLE BRIEF"});
+  });
+  let best={score:0,v:"",url:"",kind:"",exact:false};
+  candidates.forEach(x=>{
+    const norm=hbiArticleKeywordNorm_(x.v),score=hbiArticleKeywordOverlap_(key,norm);
+    if(norm===key||score>best.score)best={score:score,v:x.v,url:x.url,kind:x.kind,exact:norm===key};
+  });
+  if(best.exact||best.score>=0.40)return {allowed:false,reason:"সম্ভাব্য Keyword Cannibalization: "+best.kind+" — "+best.v+(best.url?" ("+best.url+")":"")+"; overlap "+Math.round(best.score*100)+"%।"};
+  return {allowed:true,reason:"No exact or significant overlap found."};
 }
 
 /* =========================================================
