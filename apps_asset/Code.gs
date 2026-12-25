@@ -1578,19 +1578,38 @@ function runFactCheck(topicId) {
     const repairPrompt = [
       "You are the fact-checking editor for HomeBDInfo.com, a Bengali information website for Bangladesh.",
       "Use Google Search grounding. Prioritize relevant Bangladesh government .gov.bd portals, official agency notices, laws, circulars and primary sources.",
-      "Review and correct every material factual statement, especially fees, dates, eligibility, documents, deadlines, legal rules and application steps.",
-      "Correct only when a grounded source directly supports the correction. If a claim cannot be verified, remove the unsupported exact detail or clearly qualify it; never guess.",
-      "Do not invent fees, deadlines, rules, URLs, sources, statistics or quotations. Preserve useful Bengali structure and do not rewrite unrelated sections.",
-      "Return JSON only: {\"corrected_article_html\":\"<article>...</article>\",\"corrections\":[{\"old_claim\":\"\",\"new_text\":\"\",\"reason\":\"\",\"source_url\":\"\"}],\"review_notes\":\"\"}",
+      "Find factual errors, outdated statements, unsupported fees, dates, eligibility, documents, deadlines, legal rules and application steps.",
+      "Return only minimal exact-text corrections. Each old_text must be copied exactly from the article and each source_url must be a source actually used in this grounded search.",
+      "Correct only when a grounded source directly supports the new_text. Never guess or invent facts, URLs, sources, statistics or quotations. If a claim cannot be verified, do not fabricate a correction; explain it in review_notes.",
+      "Return JSON only: {\"corrections\":[{\"old_text\":\"exact text from article\",\"new_text\":\"corrected text\",\"reason\":\"\",\"source_url\":\"\"}],\"review_notes\":\"\"}",
       "Article title: " + title,
       "Article HTML: " + originalHtml.slice(0, 26000)
     ].join("\n");
-    const repaired = hbiGeminiJSON_(repairPrompt, "Article Fact Check & Grounded Correction", true, startMs, 8192);
-    const correctedHtml = String(repaired.corrected_article_html || "").trim();
+    const repaired = hbiGeminiJSON_(repairPrompt, "Article Fact Check & Grounded Correction", true, startMs, 4096);
     const firstGroundedSources = Array.isArray(repaired._groundingSources) ? repaired._groundingSources : [];
-    if (!correctedHtml || !/<article[\s>]/i.test(correctedHtml) || !firstGroundedSources.length) {
-      throw new Error("Grounded correction output/source পাওয়া যায়নি। Draft অপরিবর্তিত রাখা হয়েছে; Manual Review প্রয়োজন।");
+    if (!firstGroundedSources.length) {
+      throw new Error("Grounded source পাওয়া যায়নি। Draft অপরিবর্তিত রাখা হয়েছে; Manual Review প্রয়োজন।");
     }
+
+    let correctedHtml = originalHtml;
+    let appliedCorrections = 0;
+    const proposedCorrections = Array.isArray(repaired.corrections) ? repaired.corrections : [];
+    const firstSourceSet = {};
+    firstGroundedSources.forEach(url => {
+      firstSourceSet[String(url || "").trim().replace(/\/+$/, "").toLowerCase()] = true;
+    });
+    proposedCorrections.forEach(item => {
+      const oldText = String(item && item.old_text || "");
+      const newText = String(item && item.new_text || "");
+      const sourceUrl = String(item && item.source_url || "").trim();
+      const sourceKey = sourceUrl.replace(/\/+$/, "").toLowerCase();
+      if (!oldText || !newText || !sourceKey || !firstSourceSet[sourceKey]) return;
+      const occurrences = correctedHtml.split(oldText).length - 1;
+      if (occurrences !== 1) return;
+      correctedHtml = correctedHtml.replace(oldText, newText);
+      appliedCorrections++;
+    });
+    const allCorrectionsApplied = appliedCorrections === proposedCorrections.length;
 
     hbiTimeGuard_(startMs, "Independent verification of corrected article");
     const verifyPrompt = [
@@ -1616,7 +1635,7 @@ function runFactCheck(topicId) {
     const linkAuditPassed = linkAudit.total > 0 && !linkAudit.truncated &&
       linkAudit.results.length === linkAudit.total &&
       linkAudit.results.every(x => x.status === "VALID");
-    const finalPassed = claimAudit.allVerified && linkAuditPassed;
+    const finalPassed = claimAudit.allVerified && linkAuditPassed && allCorrectionsApplied;
     const factRows = claimAudit.rows.concat(linkRows);
     if (factRows.length) {
       const existingRows = hbiRows_("Fact Check");
@@ -1640,7 +1659,7 @@ function runFactCheck(topicId) {
         "Article QA: " + (finalPassed ? "PASS" : "BLOCKED") +
         " | Claims checked: " + claimAudit.rows.length +
         " | Internal links: " + linkAudit.checked + "/" + linkAudit.total +
-        " | Corrections: " + (Array.isArray(repaired.corrections) ? repaired.corrections.length : 0) +
+        " | Corrections applied: " + appliedCorrections + "/" + proposedCorrections.length +
         " | " + String(verified.overall_notes || repaired.review_notes || "").slice(0, 700)
       );
       hbiSheet_("Approval").getRange(approvalRow, hbiCol_("Approval", "Automation Status")).setValue(
@@ -1651,7 +1670,7 @@ function runFactCheck(topicId) {
 
     hbiLog_("runFactCheck", "Topic " + id + ": " + (finalPassed ? "QA_PASS" : "QA_BLOCKED") +
       "; claims=" + claimAudit.rows.length + "; internalLinks=" + linkAudit.checked + "/" + linkAudit.total +
-      "; corrections=" + (Array.isArray(repaired.corrections) ? repaired.corrections.length : 0),
+      "; correctionsApplied=" + appliedCorrections + "/" + proposedCorrections.length,
       finalPassed ? "SUCCESS" : "WARNING");
     hbiRefreshDashboard_();
     hbiToast_(finalPassed
