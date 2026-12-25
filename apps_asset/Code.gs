@@ -1709,7 +1709,8 @@ function hbiSendArticleCard_(chatId,topicId,replyId) {
     "\nApprove creates a Blogger Draft only. Live publishing is disabled.";
   return hbiSendTelegramHtml_(chatId,html,replyId,{inline_keyboard:[
     [{text:"🔎 Fact Check",callback_data:"ARTICLE_QA_"+topicId},{text:"📋 SEO Audit",callback_data:"ARTICLE_SEO_"+topicId}],
-    [{text:"🔄 Regenerate",callback_data:"ARTICLE_REGEN_"+topicId},{text:"✅ Approve Blogger Draft",callback_data:"ARTICLE_APPROVE_"+topicId}],
+    [{text:"✏️ Edit Article",callback_data:"ARTICLE_EDIT_"+topicId},{text:"🔄 Regenerate",callback_data:"ARTICLE_REGEN_"+topicId}],
+    [{text:"✅ Approve Blogger Draft",callback_data:"ARTICLE_APPROVE_"+topicId}],
     [{text:"❌ Reject",callback_data:"ARTICLE_REJECT_"+topicId},{text:"✖️ Cancel",callback_data:"ARTICLE_CANCEL_"+topicId}]
   ]});
 }
