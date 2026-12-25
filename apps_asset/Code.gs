@@ -1475,43 +1475,181 @@ Brief details: ${JSON.stringify(target)}
    12. FACT CHECK & BLOGGER DRAFT APPROVAL
 ========================================================= */
 
-function runFactCheck() {
+function hbiCheckHomeBDInternalLinks_(html) {
+  const hrefs = [];
+  const re = /href\s*=\s*["']([^"']+)["']/gi;
+  let match;
+  while ((match = re.exec(String(html || ""))) !== null) {
+    let href = String(match[1] || "").trim().replace(/&amp;/gi, "&");
+    if (!href || /^#|^(mailto:|tel:|javascript:)/i.test(href)) continue;
+    if (/^\/\//.test(href)) href = "https:" + href;
+    else if (/^\//.test(href)) href = "https://www.homebdinfo.com" + href;
+    if (/^https?:\/\/(?:www\.)?homebdinfo\.com(?:\/|$)/i.test(href)) hrefs.push(href);
+  }
+  const unique = hbiUnique_(hrefs);
+  const results = [];
+  const maxChecks = 20;
+  unique.slice(0, maxChecks).forEach(url => {
+    try {
+      const response = UrlFetchApp.fetch(url, {
+        method: "get", followRedirects: true, muteHttpExceptions: true,
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; HomeBDInfoArticleQA/1.0)" }
+      });
+      const code = response.getResponseCode();
+      results.push({ url: url, status: code >= 200 && code < 400 ? "VALID" : (code === 404 || code === 410 ? "BROKEN" : "UNVERIFIED"), httpCode: code });
+    } catch (e) {
+      results.push({ url: url, status: "UNVERIFIED", httpCode: "", note: String(e.message || e).slice(0, 180) });
+    }
+  });
+  return { total: unique.length, checked: results.length, truncated: unique.length > maxChecks, results: results };
+}
+
+function hbiGroundedClaimRows_(topicId, claims, groundedSources) {
+  const allowed = {};
+  (groundedSources || []).forEach(url => {
+    const key = String(url || "").trim().replace(/\/+$/, "").toLowerCase();
+    if (key) allowed[key] = true;
+  });
+  const rows = [];
+  let allVerified = Array.isArray(claims) && claims.length > 0;
+  (claims || []).forEach(claim => {
+    if (!claim || typeof claim !== "object" || !String(claim.claim || "").trim()) return;
+    const proposedStatus = String(claim.status || claim.verification_status || "").trim().toUpperCase();
+    const sourceUrl = String(claim.source_url || claim.source || "").trim();
+    const sourceKey = sourceUrl.replace(/\/+$/, "").toLowerCase();
+    const sourceIsGrounded = !!(sourceKey && allowed[sourceKey]);
+    const verified = (proposedStatus === "VERIFIED" || proposedStatus === "SUPPORTED") &&
+      sourceIsGrounded && String(claim.evidence || "").trim().length >= 12;
+    const status = verified ? "VERIFIED - GROUNDED" :
+      (proposedStatus === "CONTRADICTED" ? "CONTRADICTED - REVIEW" : "UNVERIFIED - MANUAL REVIEW");
+    if (!verified) allVerified = false;
+    const notes = [
+      "AI assessment: " + (proposedStatus || "NOT PROVIDED"),
+      "Evidence: " + String(claim.evidence || "No supporting evidence supplied").slice(0, 900),
+      "Grounded source match: " + (sourceIsGrounded ? "YES" : "NO"),
+      "Source URL: " + (sourceUrl || "Not provided")
+    ].join("\n");
+    rows.push([topicId, String(claim.claim || "").slice(0, 1500),
+      String(claim.why_verify || "Factual claim extracted from article").slice(0, 500),
+      sourceUrl || "No grounded source supplied", status, notes, hbiDate_()]);
+  });
+  if (!rows.length) allVerified = false;
+  return { rows: rows, allVerified: allVerified };
+}
+
+function runFactCheck(topicId) {
   const startMs = Date.now();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    hbiToast_("অন্য একটি Article QA প্রসেস চলছে; ডুপ্লিকেট এড়াতে অপেক্ষা করুন।");
+    return false;
+  }
   try {
     const drafts = hbiRows_("Article Draft");
-    const targetIndex = drafts.findIndex(r => String(r[9] || "Not Started").toLowerCase() !== "completed");
+    const wantedId = String(topicId || "").trim().toUpperCase();
+    const targetIndex = wantedId
+      ? drafts.findIndex(r => String(r[0] || "").trim().toUpperCase() === wantedId)
+      : drafts.findIndex(r => !/^VERIFIED\s*-\s*GROUNDED$/i.test(String(r[9] || "").trim()));
     if (targetIndex < 0) {
-      hbiToast_("নতুন Fact Check করার মতো Draft নেই।");
+      hbiToast_(wantedId ? "এই Topic ID-এর Article Draft পাওয়া যায়নি।" : "নতুন Fact Check করার মতো Draft নেই।");
       return false;
     }
-    const target = drafts[targetIndex];
-    const prompt = `
-Extract factual claims in this Bengali article and verify them using Google Search.
-Return valid JSON ONLY:
-{"claims":[{"claim":"","why_verify":"","suggested_official_source":""}]}
-Article HTML: ${String(target[4]).slice(0, 20000)}
-`;
-    const ai = hbiGeminiJSON_(prompt, "Fact Check Verification", true, startMs);
-    const claims = Array.isArray(ai.claims) ? ai.claims : [];
 
-    const rows = [];
-    claims.forEach(c => {
-      if (!c || typeof c !== "object" || !c.claim) return;
-      rows.push([
-        target[0], c.claim, c.why_verify || "Verify source",
-        c.suggested_official_source || "Official portal", "AI Grounded - Review Required", "", hbiDate_()
-      ]);
-    });
-    if (rows.length) {
-      const sh = hbiSheet_("Fact Check");
-      sh.getRange(sh.getLastRow() + 1, 1, rows.length, 7).setValues(rows);
+    const target = drafts[targetIndex];
+    const draftRow = targetIndex + 2;
+    const id = String(target[0] || "").trim();
+    const title = String(target[1] || "").trim();
+    const originalHtml = String(target[4] || "").trim();
+    if (!id || !originalHtml) throw new Error("Draft-এর Topic ID অথবা Article HTML খালি।");
+
+    const repairPrompt = [
+      "You are the fact-checking editor for HomeBDInfo.com, a Bengali information website for Bangladesh.",
+      "Use Google Search grounding. Prioritize relevant Bangladesh government .gov.bd portals, official agency notices, laws, circulars and primary sources.",
+      "Review and correct every material factual statement, especially fees, dates, eligibility, documents, deadlines, legal rules and application steps.",
+      "Correct only when a grounded source directly supports the correction. If a claim cannot be verified, remove the unsupported exact detail or clearly qualify it; never guess.",
+      "Do not invent fees, deadlines, rules, URLs, sources, statistics or quotations. Preserve useful Bengali structure and do not rewrite unrelated sections.",
+      "Return JSON only: {\"corrected_article_html\":\"<article>...</article>\",\"corrections\":[{\"old_claim\":\"\",\"new_text\":\"\",\"reason\":\"\",\"source_url\":\"\"}],\"review_notes\":\"\"}",
+      "Article title: " + title,
+      "Article HTML: " + originalHtml.slice(0, 26000)
+    ].join("\n");
+    const repaired = hbiGeminiJSON_(repairPrompt, "Article Fact Check & Grounded Correction", true, startMs, 8192);
+    const correctedHtml = String(repaired.corrected_article_html || "").trim();
+    const firstGroundedSources = Array.isArray(repaired._groundingSources) ? repaired._groundingSources : [];
+    if (!correctedHtml || !/<article[\s>]/i.test(correctedHtml) || !firstGroundedSources.length) {
+      throw new Error("Grounded correction output/source পাওয়া যায়নি। Draft অপরিবর্তিত রাখা হয়েছে; Manual Review প্রয়োজন।");
     }
-    hbiSheet_("Article Draft").getRange(targetIndex + 2, 10).setValue("Completed");
-    hbiToast_("Fact Check completed: " + rows.length + " claims checked.");
-    return true;
+
+    hbiTimeGuard_(startMs, "Independent verification of corrected article");
+    const verifyPrompt = [
+      "Independently verify every material factual claim in this corrected Bengali article using Google Search grounding.",
+      "Prioritize Bangladesh government .gov.bd websites, official portals, published circulars and primary sources. Do not treat any previous model answer as evidence.",
+      "For each claim return status VERIFIED only when evidence directly supports it; otherwise CONTRADICTED or UNVERIFIABLE.",
+      "source_url must be the exact URL of a source actually used in this grounded response. Never invent URLs. Evidence must explain what the source confirms.",
+      "Return JSON only: {\"claims\":[{\"claim\":\"\",\"why_verify\":\"\",\"status\":\"VERIFIED|CONTRADICTED|UNVERIFIABLE\",\"evidence\":\"\",\"source_url\":\"\"}],\"overall_notes\":\"\"}",
+      "Article title: " + title,
+      "Corrected article: " + correctedHtml.slice(0, 26000)
+    ].join("\n");
+    const verified = hbiGeminiJSON_(verifyPrompt, "Independent Article Fact Verification", true, startMs, 8192);
+    const groundedSources = Array.isArray(verified._groundingSources) ? verified._groundingSources : [];
+    const claimAudit = hbiGroundedClaimRows_(id, verified.claims || [], groundedSources);
+    const linkAudit = hbiCheckHomeBDInternalLinks_(correctedHtml);
+    const linkRows = linkAudit.results.map(item => [
+      id, "Internal link: " + item.url,
+      "Check that the target is a currently published HomeBDInfo page",
+      item.url, item.status,
+      "HTTP status: " + (item.httpCode || "Unavailable") + (item.note ? "\n" + item.note : ""),
+      hbiDate_()
+    ]);
+    const linkAuditPassed = linkAudit.total > 0 && !linkAudit.truncated &&
+      linkAudit.results.length === linkAudit.total &&
+      linkAudit.results.every(x => x.status === "VALID");
+    const finalPassed = claimAudit.allVerified && linkAuditPassed;
+    const factRows = claimAudit.rows.concat(linkRows);
+    if (factRows.length) {
+      const existingRows = hbiRows_("Fact Check");
+      const keepRows = existingRows.filter(r => String(r[0] || "").trim().toUpperCase() !== id.toUpperCase());
+      hbiReplaceBody_("Fact Check", keepRows.concat(factRows));
+    }
+
+    const articleSheet = hbiSheet_("Article Draft");
+    if (finalPassed) {
+      articleSheet.getRange(draftRow, 5).setValue(correctedHtml);
+      articleSheet.getRange(draftRow, 8).setValue("QA Passed - Awaiting Approval");
+      articleSheet.getRange(draftRow, 10).setValue("VERIFIED - GROUNDED");
+    } else {
+      articleSheet.getRange(draftRow, 8).setValue("QA Blocked - Manual Review Required");
+      articleSheet.getRange(draftRow, 10).setValue("NEEDS MANUAL REVIEW");
+    }
+
+    const approvalRow = hbiFindRowByValue_("Approval", 0, id);
+    if (approvalRow > 1) {
+      hbiSheet_("Approval").getRange(approvalRow, hbiCol_("Approval", "Reviewer Notes")).setValue(
+        "Article QA: " + (finalPassed ? "PASS" : "BLOCKED") +
+        " | Claims checked: " + claimAudit.rows.length +
+        " | Internal links: " + linkAudit.checked + "/" + linkAudit.total +
+        " | Corrections: " + (Array.isArray(repaired.corrections) ? repaired.corrections.length : 0) +
+        " | " + String(verified.overall_notes || repaired.review_notes || "").slice(0, 700)
+      );
+      hbiSheet_("Approval").getRange(approvalRow, hbiCol_("Approval", "Automation Status")).setValue(
+        finalPassed ? "QA_PASS - Awaiting explicit approval" : "QA_BLOCKED - Manual review required"
+      );
+      if (!finalPassed) hbiSheet_("Approval").getRange(approvalRow, hbiCol_("Approval", "Approval Status")).setValue("Pending Fact Check");
+    }
+
+    hbiLog_("runFactCheck", "Topic " + id + ": " + (finalPassed ? "QA_PASS" : "QA_BLOCKED") +
+      "; claims=" + claimAudit.rows.length + "; internalLinks=" + linkAudit.checked + "/" + linkAudit.total +
+      "; corrections=" + (Array.isArray(repaired.corrections) ? repaired.corrections.length : 0),
+      finalPassed ? "SUCCESS" : "WARNING");
+    hbiRefreshDashboard_();
+    hbiToast_(finalPassed
+      ? "Fact Check ও Internal Link Audit পাস করেছে। Draft এখনো Live নয়; অনুমোদনের অপেক্ষায়।"
+      : "Draft QA পাস করেনি। Blogger-এ পাঠানো হয়নি; Manual Review প্রয়োজন।");
+    return finalPassed;
   } catch (e) {
     hbiError_("runFactCheck", e);
     return false;
+  } finally {
+    lock.releaseLock();
   }
 }
 
