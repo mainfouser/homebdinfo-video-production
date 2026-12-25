@@ -1708,7 +1708,7 @@ function hbiSendArticleCard_(chatId,topicId,replyId) {
     (av[7]?"• <b>Blogger Draft:</b> "+hbiTgEscape_(av[7])+"\n":"")+
     "\nApprove creates a Blogger Draft only. Live publishing is disabled.";
   return hbiSendTelegramHtml_(chatId,html,replyId,{inline_keyboard:[
-    [{text:"🔎 Fact Check",callback_data:"ARTICLE_QA_"+topicId},{text:"✏️ Edit in Sheet",callback_data:"ARTICLE_EDIT_"+topicId}],
+    [{text:"🔎 Fact Check",callback_data:"ARTICLE_QA_"+topicId},{text:"📋 SEO Audit",callback_data:"ARTICLE_SEO_"+topicId}],
     [{text:"🔄 Regenerate",callback_data:"ARTICLE_REGEN_"+topicId},{text:"✅ Approve Blogger Draft",callback_data:"ARTICLE_APPROVE_"+topicId}],
     [{text:"❌ Reject",callback_data:"ARTICLE_REJECT_"+topicId},{text:"✖️ Cancel",callback_data:"ARTICLE_CANCEL_"+topicId}]
   ]});
@@ -1739,7 +1739,11 @@ function hbiRegenerateArticle_(topicId) {
 function hbiHandleArticleCallback_(cb,action,topicId) {
   const chat=String(cb.message.chat.id),msg=cb.message.message_id;
   const f=hbiArticleDraftById_(topicId); if(!f){hbiAnswerCallbackSafe_(cb.id,"Article Draft পাওয়া যায়নি।");return;}
-  if(action==="QA") {
+  if(action==="SEO") {
+    const audit=hbiRunArticleSeoAudit_(topicId);
+    hbiAnswerCallbackSafe_(cb.id,audit.passed?"SEO checklist passed.":"SEO checklist needs review.");
+    hbiSendTelegramText_(chat,"📋 <b>SEO Checklist</b>\n"+hbiTgEscape_(audit.report),msg);
+  } else if(action==="QA") {
     hbiAnswerCallbackSafe_(cb.id,"Grounded Fact Check চলছে...");
     const ok=runFactCheck(topicId); hbiSendArticleCard_(chat,topicId,msg);
     if(!ok)hbiSendTelegramText_(chat,"⚠️ QA পাস করেনি। Manual review ছাড়া Blogger Draft তৈরি হবে না।",msg);
@@ -1782,7 +1786,12 @@ function hbiHandleArticleCommand_(message,chat,text,msgId) {
     hbiSendArticleCard_(chat,id,msgId);
     hbiSendTelegramText_(chat,ok?"✅ Grounded QA passed.":"⚠️ QA blocked; manual review প্রয়োজন।",msgId); return true;
   }
-  let m=text.match(/^\/articleqa(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i);
+  let m=text.match(/^\/articleseo(?:@[A-Za-z0-9_]+)?\s+(\S+)$/i);
+  if(m) {
+    const audit=hbiRunArticleSeoAudit_(m[1]);
+    hbiSendTelegramText_(chat,"📋 SEO checklist — "+m[1]+"\n"+audit.report,msgId); return true;
+  }
+  m=text.match(/^\/articleqa(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i);
   if(m) {
     const id=String(m[1]||"").trim(),ok=runFactCheck(id||undefined);
     if(id)hbiSendArticleCard_(chat,id,msgId);
@@ -1833,6 +1842,27 @@ function hbiCheckArticleKeywordCannibalization_(topicId,keyword) {
   });
   if(best.exact||best.score>=0.40)return {allowed:false,reason:"সম্ভাব্য Keyword Cannibalization: "+best.kind+" — "+best.v+(best.url?" ("+best.url+")":"")+"; overlap "+Math.round(best.score*100)+"%।"};
   return {allowed:true,reason:"No exact or significant overlap found."};
+}
+
+
+function hbiRunArticleSeoAudit_(topicId) {
+  const f=hbiArticleDraftById_(topicId); if(!f)throw new Error("Article Draft পাওয়া যায়নি।");
+  const v=f.values,title=String(v[1]||""),meta=String(v[2]||""),slug=String(v[3]||""),html=String(v[4]||""),keyword=String(v[10]||"");
+  const plain=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/\s+/g," ");
+  const checks=[
+    ["Title length",title.length>=30&&title.length<=70,title.length+" characters (recommended 30–70)"],
+    ["Meta description",meta.length>=110&&meta.length<=165,meta.length+" characters (recommended 110–165)"],
+    ["Slug",!!slug&&/^[a-z0-9-]+$/i.test(slug),"Slug "+(slug?"present":"missing or contains unsupported characters")],
+    ["Focus keyword",!!keyword&&hbiArticleKeywordNorm_(title+" "+meta+" "+plain).includes(hbiArticleKeywordNorm_(keyword)),keyword?"Presence checked":"Focus Keyword missing"],
+    ["Heading structure",/<h2\b/i.test(html)&&/<h3\b/i.test(html),"H2/H3 structure "+(/<h2\b/i.test(html)&&/<h3\b/i.test(html)?"found":"incomplete")],
+    ["Image alt text",!/<img\b(?![^>]*\balt\s*=)[^>]*>/i.test(html),"Images should have descriptive alt attributes"],
+    ["Article length",hbiWordCount_(html)>=1200,hbiWordCount_(html)+" words (review if below 1,200)"]
+  ];
+  const failed=checks.filter(x=>!x[1]);
+  const report=checks.map(x=>(x[1]?"PASS":"REVIEW")+" — "+x[0]+": "+x[2]).join("\n");
+  const ar=hbiArticleApprovalRow_(topicId);
+  if(ar>1)hbiSheet_("Approval").getRange(ar,hbiCol_("Approval","Reviewer Notes")).setValue("SEO CHECKLIST (not a ranking score)\n"+report);
+  return {passed:failed.length===0,report:report,failed:failed.length};
 }
 
 /* =========================================================
@@ -2570,6 +2600,7 @@ function hbiStartTelegramScriptEdit_(callbackQuery, topicId) {
 function hbiSendTelegramHelp_(chatId, replyToMessageId) {
   const helpHtml =
     "🤖 <b>HomeBDInfo AI Bot — কমান্ড গাইড</b>\n\n" +
+    "📝 <b>Article:</b> <code>/newarticle</code> | <code>/articleqa [Topic ID]</code> | <code>/articleseo TOPIC-ID</code> | <code>/articlepending</code> | <code>/articlestatus</code>\nApprove creates Blogger Draft only; no live publishing.\n\n" +
     "🎬 <b>নতুন লং ভিডিও তৈরি:</b>\n" +
     "<code>/newvideo আপনার ভিডিওর বিষয়</code>\n" +
     "অথবা বিদ্যমান Topic ID দিয়ে:\n" +
@@ -2877,7 +2908,7 @@ function checkTelegramUpdates() {
                 hbiAnswerCallbackSafe_(cb.id, "সেশন সক্রিয় নেই।");
               }
             } else {
-              const am = String(cb.data || "").match(/^ARTICLE_(QA|APPROVE|REGEN|REJECT|CANCEL|EDIT)_(.+)$/);
+              const am = String(cb.data || "").match(/^ARTICLE_(QA|SEO|APPROVE|REGEN|REJECT|CANCEL|EDIT)_(.+)$/);
               const vm = String(cb.data || "").match(/^LONG_(APPROVE|SCHEDULE|REGEN|REJECT|EDIT)_(.+)$/);
               if (am) hbiHandleArticleCallback_(cb, am[1], am[2]);
               else if (vm) hbiHandleLongVideoCallback_(cb, vm[1], vm[2]);
