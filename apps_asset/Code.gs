@@ -1762,8 +1762,7 @@ function hbiHandleArticleCallback_(cb,action,topicId) {
     hbiAnswerCallbackSafe_(cb.id,"Regenerate চলছে...");
     hbiRegenerateArticle_(topicId); hbiSendArticleCard_(chat,topicId,msg);
   } else if(action==="EDIT") {
-    hbiAnswerCallbackSafe_(cb.id,"Article Draft শিটে সম্পাদনা করুন।");
-    hbiSendTelegramText_(chat,"✏️ Google Sheets-এর Article Draft শিটে Article HTML সংশোধন করুন। এরপর /articleqa "+topicId+" চালান।",msg);
+    hbiStartTelegramArticleEdit_(cb,topicId);
   } else if(action==="REJECT"||action==="CANCEL") {
     const ar=hbiArticleApprovalRow_(topicId);
     if(ar>1) {
@@ -1845,6 +1844,66 @@ function hbiCheckArticleKeywordCannibalization_(topicId,keyword) {
   return {allowed:true,reason:"No exact or significant overlap found."};
 }
 
+
+
+function hbiClearTelegramArticleEdit_(chatId) {
+  const props=PropertiesService.getScriptProperties(),key="HBI_TG_ARTICLE_EDIT_"+chatId;
+  let count=0; try{count=Number(JSON.parse(props.getProperty(key)||"{}").chunkCount||0);}catch(e){}
+  for(let i=0;i<Math.min(100,Math.max(0,count));i++)props.deleteProperty(key+"_PART_"+i);
+  props.deleteProperty(key);
+}
+function hbiStartTelegramArticleEdit_(cb,topicId) {
+  const chat=String(cb.message.chat.id),f=hbiArticleDraftById_(topicId);
+  if(!f){hbiAnswerCallbackSafe_(cb.id,"Article Draft পাওয়া যায়নি।");return;}
+  const ar=hbiArticleApprovalRow_(topicId);
+  if(ar>1) {
+    const av=hbiSheet_("Approval").getRange(ar,1,1,HBI_SCHEMAS.Approval.length).getValues()[0];
+    if(String(av[6]||"").trim()){hbiAnswerCallbackSafe_(cb.id,"Blogger Draft তৈরি হয়ে গেছে; Sheet-এ আলাদাভাবে সংশোধন করুন।");return;}
+  }
+  hbiClearTelegramArticleEdit_(chat);
+  const state={topicId:String(topicId),userId:String(cb.from&&cb.from.id||""),createdAt:Date.now(),lastUpdated:Date.now(),chunkCount:0};
+  PropertiesService.getScriptProperties().setProperty("HBI_TG_ARTICLE_EDIT_"+chat,JSON.stringify(state));
+  hbiAnswerCallbackSafe_(cb.id,"Article edit session চালু হয়েছে।");
+  hbiSendTelegramHtml_(chat,"✏️ <b>Article Edit Mode</b>\nTopic: <code>"+hbiTgEscape_(topicId)+"</code>\n\nসম্পূর্ণ সংশোধিত Article HTML ছোট ছোট মেসেজে পাঠান। সব অংশ শেষে <code>/done</code> লিখুন। বাতিল করতে <code>/cancel</code> লিখুন।\n\nবর্তমান Article-এর প্রথম অংশ:\n<pre>"+hbiTgEscape_(String(f.values[4]||"").slice(0,1800))+"</pre>");
+}
+function hbiFinalizeTelegramArticleEdit_(chat,state,msgId) {
+  const props=PropertiesService.getScriptProperties(),key="HBI_TG_ARTICLE_EDIT_"+chat;
+  const count=Math.max(0,Math.min(100,Number(state.chunkCount||0))),parts=[];
+  for(let i=0;i<count;i++){const p=props.getProperty(key+"_PART_"+i);if(p===null)throw new Error("Article edit part "+(i+1)+" missing.");parts.push(p);}
+  const html=parts.join("\n").trim();
+  if(html.length<100||html.length>180000)throw new Error("Article HTML ১০০ থেকে ১,৮০,০০০ অক্ষরের মধ্যে হতে হবে।");
+  const f=hbiArticleDraftById_(state.topicId);if(!f)throw new Error("Article Draft row পাওয়া যায়নি।");
+  const ar=hbiArticleApprovalRow_(state.topicId);
+  if(ar>1){
+    const av=hbiSheet_("Approval").getRange(ar,1,1,HBI_SCHEMAS.Approval.length).getValues()[0];
+    if(String(av[6]||"").trim())throw new Error("Blogger Draft ইতিমধ্যে তৈরি; edit বন্ধ।");
+  }
+  const sh=hbiSheet_("Article Draft");
+  sh.getRange(f.row,5).setValue(html);sh.getRange(f.row,6).setValue(hbiWordCount_(html));
+  sh.getRange(f.row,8).setValue("Edited - QA Required");sh.getRange(f.row,10).setValue("Not Started");
+  if(ar>1){
+    hbiSheet_("Approval").getRange(ar,hbiCol_("Approval","Approval Status")).setValue("Pending Fact Check");
+    hbiSheet_("Approval").getRange(ar,hbiCol_("Approval","Automation Status")).setValue("EDITED - QA REQUIRED");
+  }
+  hbiClearTelegramArticleEdit_(chat);
+  hbiSendTelegramText_(chat,"✅ Article HTML Google Sheets-এ সেভ হয়েছে। এখন /articleqa "+state.topicId+" চালিয়ে QA করুন।",msgId);
+}
+function hbiHandleTelegramArticleEditMessage_(message,chat,rawText,msgId) {
+  const props=PropertiesService.getScriptProperties(),key="HBI_TG_ARTICLE_EDIT_"+chat,raw=props.getProperty(key);
+  if(!raw)return false;
+  const state=JSON.parse(raw),sender=String(message.from&&message.from.id||"");
+  if(state.userId&&sender&&state.userId!==sender){hbiSendTelegramText_(chat,"এই Article edit session অন্য ব্যবহারকারীর জন্য।",msgId);return true;}
+  if(Date.now()-Number(state.lastUpdated||state.createdAt||0)>45*60*1000){hbiClearTelegramArticleEdit_(chat);hbiSendTelegramText_(chat,"Article edit session মেয়াদোত্তীর্ণ। আবার Edit Article চাপুন।",msgId);return true;}
+  const text=String(rawText||"").trim();
+  if(text.toLowerCase()==="/cancel"){hbiClearTelegramArticleEdit_(chat);hbiSendTelegramText_(chat,"Article edit বাতিল হয়েছে।",msgId);return true;}
+  if(text.toLowerCase()==="/done"){hbiFinalizeTelegramArticleEdit_(chat,state,msgId);return true;}
+  const n=Math.max(0,Number(state.chunkCount||0));
+  if(n>=100||String(rawText).length>3900){hbiSendTelegramText_(chat,"সর্বোচ্চ ১০০টি অংশ; প্রতি মেসেজ ৩,৯০০ অক্ষরের মধ্যে পাঠান।",msgId);return true;}
+  props.setProperty(key+"_PART_"+n,String(rawText));
+  state.chunkCount=n+1;state.lastUpdated=Date.now();props.setProperty(key,JSON.stringify(state));
+  hbiSendTelegramText_(chat,"Article HTML অংশ "+state.chunkCount+" গ্রহণ করা হয়েছে। আরও অংশ পাঠান অথবা /done লিখুন।",msgId);
+  return true;
+}
 
 function hbiRunArticleSeoAudit_(topicId) {
   const f=hbiArticleDraftById_(topicId); if(!f)throw new Error("Article Draft পাওয়া যায়নি।");
@@ -2705,6 +2764,7 @@ function hbiHandleTelegramTextMessage_(message, allowedChatId) {
   const rawText = String(message.text || "");
   const text = rawText.trim();
   if (!text) return;
+  if (hbiHandleTelegramArticleEditMessage_(message, chatId, rawText, msgId)) return;
   try {
     if (hbiHandleArticleCommand_(message, chatId, text, msgId)) return;
   } catch (articleError) {
